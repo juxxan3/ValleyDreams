@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -51,10 +52,12 @@ namespace ValleyDreams.Services
     public sealed class DreamSubmissionClient
     {
         private const int CooldownSeconds = 10;
-        private const string ClientVersionHeaderValue = "1.1.0";
+        private const string ClientVersionHeaderValue = "1.1.1";
+        private const int TargetMaxUploadBytes = 700_000;
+        private const int MinAllowedPreviewBase64Chars = 12_000;
         private const int MaxPreviewRawBytes = 375_000;
         private const int MaxPreviewBase64Chars = 500_000;
-        private const int MaxDownloadResponseBytes = 1_048_576;
+        private const int MaxDownloadResponseBytes = 2_097_152;
         private const ulong ScreenshotWaitTimeoutTicks = 450;
         private const string PngBase64Signature = "iVBORw0KGgo";
 
@@ -68,6 +71,12 @@ namespace ValleyDreams.Services
             PropertyNameCaseInsensitive = true,
             ReadCommentHandling = JsonCommentHandling.Skip,
             AllowTrailingCommas = true
+        };
+
+        private static readonly JsonSerializerOptions UploadJsonOptions = new()
+        {
+            WriteIndented = false,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
         };
 
         private readonly IModHelper _helper;
@@ -346,14 +355,19 @@ namespace ValleyDreams.Services
 
         private void DispatchPreparedUploadOnMainThread(PendingUploadWait pending)
         {
+            string dreamJsonPath = Path.Combine(pending.OutputFolder, "dream.json");
+            string minifiedSnapshotJson = BuildMinifiedSnapshotJson(dreamJsonPath);
+            int snapshotBytes = Encoding.UTF8.GetByteCount(minifiedSnapshotJson);
+            int maxAllowedPreviewB64 = Math.Min(MaxPreviewBase64Chars, TargetMaxUploadBytes - snapshotBytes - 4096);
+
             string previewPath = Path.Combine(pending.OutputFolder, "preview.png");
-            string previewBase64 = PreparePreviewBase64OnMainThread(previewPath, out bool omittedTooLarge);
+            string previewBase64 = PreparePreviewBase64OnMainThread(previewPath, maxAllowedPreviewB64, out bool omittedTooLarge);
 
             if (omittedTooLarge)
             {
                 string warnMsg = _helper.Translation.Get("submit.preview_omitted");
                 EnqueueToast(warnMsg, HUDMessage.newQuest_type);
-                _monitor.Log("[ValleyDreams] Preview PNG exceeded 500 KB Base64 even after downscaling; uploading snapshot without photo.", LogLevel.Warn);
+                _monitor.Log($"[ValleyDreams] Preview PNG omitted to avoid HTTP 413 (snapshotBytes={snapshotBytes} B, previewBudget={maxAllowedPreviewB64} chars).", LogLevel.Warn);
             }
 
             _ = Task.Run(async () =>
@@ -362,7 +376,7 @@ namespace ValleyDreams.Services
                 {
                     await ExecuteOnlineUploadAsync(
                         pending.BaseUrl,
-                        pending.OutputFolder,
+                        minifiedSnapshotJson,
                         pending.DreamCode,
                         pending.EditToken,
                         previewBase64,
@@ -376,11 +390,35 @@ namespace ValleyDreams.Services
             });
         }
 
-        private string PreparePreviewBase64OnMainThread(string previewPath, out bool omittedTooLarge)
+        private string BuildMinifiedSnapshotJson(string dreamJsonPath)
+        {
+            string rawSnapshotJson = File.ReadAllText(dreamJsonPath, Encoding.UTF8);
+            try
+            {
+                DreamFarmSnapshot? parsed = JsonSerializer.Deserialize<DreamFarmSnapshot>(rawSnapshotJson, JsonOptions);
+                if (parsed != null)
+                    return JsonSerializer.Serialize(parsed, UploadJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Snapshot re-serialization fallback to raw minification: {ex.Message}", LogLevel.Trace);
+            }
+
+            using JsonDocument doc = JsonDocument.Parse(rawSnapshotJson);
+            return JsonSerializer.Serialize(doc.RootElement, UploadJsonOptions);
+        }
+
+        private string PreparePreviewBase64OnMainThread(string previewPath, int maxAllowedPreviewB64, out bool omittedTooLarge)
         {
             omittedTooLarge = false;
             if (string.IsNullOrWhiteSpace(previewPath) || !File.Exists(previewPath))
                 return string.Empty;
+
+            if (maxAllowedPreviewB64 < MinAllowedPreviewBase64Chars)
+            {
+                omittedTooLarge = true;
+                return string.Empty;
+            }
 
             try
             {
@@ -391,12 +429,12 @@ namespace ValleyDreams.Services
                 if (rawBytes.Length <= MaxPreviewRawBytes)
                 {
                     string b64 = Convert.ToBase64String(rawBytes);
-                    if (b64.Length <= MaxPreviewBase64Chars)
+                    if (b64.Length <= maxAllowedPreviewB64)
                         return b64;
                 }
 
-                // Downscale cleanly on the main thread via MonoGame Texture2D to stay well under Worker 550 KB PNG limit
-                int[] targetWidths = { 480, 360, 280, 220 };
+                // Progressively downscale on main thread via MonoGame Texture2D to fit dynamic upload budget
+                int[] targetWidths = { 420, 340, 280, 220, 180, 140 };
                 foreach (int maxWidth in targetWidths)
                 {
                     byte[]? resizedBytes = ResizePngBytesOnMainThread(rawBytes, maxWidth);
@@ -405,9 +443,9 @@ namespace ValleyDreams.Services
                         resizedBytes.Length <= MaxPreviewRawBytes)
                     {
                         string b64 = Convert.ToBase64String(resizedBytes);
-                        if (b64.Length <= MaxPreviewBase64Chars)
+                        if (b64.Length <= maxAllowedPreviewB64)
                         {
-                            _monitor.Log($"[ValleyDreams] Downscaled cloud preview.png from {rawBytes.Length} B to {resizedBytes.Length} B (maxWidth={maxWidth}px).", LogLevel.Debug);
+                            _monitor.Log($"[ValleyDreams] Downscaled cloud preview.png from {rawBytes.Length} B to {resizedBytes.Length} B (maxWidth={maxWidth}px, b64={b64.Length}/{maxAllowedPreviewB64} chars).", LogLevel.Debug);
                             return b64;
                         }
                     }
@@ -493,15 +531,13 @@ namespace ValleyDreams.Services
 
         private async Task ExecuteOnlineUploadAsync(
             string baseUrl,
-            string outputFolder,
+            string minifiedSnapshotJson,
             string dreamCode,
             string editToken,
             string previewBase64,
             string zipDisplay)
         {
-            string dreamJsonPath = Path.Combine(outputFolder, "dream.json");
-            string rawSnapshotJson = await File.ReadAllTextAsync(dreamJsonPath, Encoding.UTF8).ConfigureAwait(false);
-            using JsonDocument snapDoc = JsonDocument.Parse(rawSnapshotJson);
+            using JsonDocument snapDoc = JsonDocument.Parse(minifiedSnapshotJson);
 
             string submitUrl = baseUrl.EndsWith("/submit", StringComparison.OrdinalIgnoreCase)
                 ? baseUrl
@@ -515,7 +551,7 @@ namespace ValleyDreams.Services
                 previewPngBase64 = previewBase64
             };
 
-            string bodyJson = JsonSerializer.Serialize(payload);
+            string bodyJson = JsonSerializer.Serialize(payload, UploadJsonOptions);
             using var request = new HttpRequestMessage(HttpMethod.Post, submitUrl)
             {
                 Content = new StringContent(bodyJson, Encoding.UTF8, "application/json")
@@ -641,7 +677,7 @@ namespace ValleyDreams.Services
                     byte[] bodyBytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                     if (bodyBytes.Length == 0 || bodyBytes.Length > MaxDownloadResponseBytes)
                     {
-                        _monitor.Log($"[ValleyDreams] Cloud GET {normCode} rejected: response size {bodyBytes.Length} B exceeds 1 MB limit.", LogLevel.Warn);
+                        _monitor.Log($"[ValleyDreams] Cloud GET {normCode} rejected: response size {bodyBytes.Length} B exceeds 2 MB limit.", LogLevel.Warn);
                         string failMsg = _helper.Translation.Get("cloud.fetch_failed", new { code = normCode });
                         CompleteFetchOnMainThread(
                             new CloudFetchResult { Success = false, DreamCode = normCode, Message = failMsg },

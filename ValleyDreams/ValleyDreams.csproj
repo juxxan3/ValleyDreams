@@ -3,7 +3,7 @@
   <PropertyGroup>
     <AssemblyName>ValleyDreams</AssemblyName>
     <RootNamespace>ValleyDreams</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

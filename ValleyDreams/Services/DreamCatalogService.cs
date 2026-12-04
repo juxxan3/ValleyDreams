@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Xna.Framework.Graphics;
 using StardewModdingAPI;
 using StardewValley;
@@ -360,7 +361,8 @@ namespace ValleyDreams.Services
 
         private static readonly JsonSerializerOptions WriteCacheJsonOptions = new()
         {
-            WriteIndented = false
+            WriteIndented = false,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
         };
 
         private readonly IModHelper _helper;
@@ -1218,6 +1220,9 @@ namespace ValleyDreams.Services
                 Prefs.MyDreamCode = DreamCardProfile.GenerateRandomDreamCode();
             }
 
+            Prefs.FavoriteIds.Remove(norm);
+            Prefs.VisitedIds.Remove(norm);
+
             if (entryIdsToClear != null)
             {
                 foreach (string id in entryIdsToClear)
@@ -1284,30 +1289,126 @@ namespace ValleyDreams.Services
             return newest?.GetPreviewTexture(_monitor);
         }
 
-        public bool IsFavorite(string? id)
+        public bool IsFavorite(DreamCatalogEntry? entry)
         {
+            if (entry?.Snapshot == null)
+                return false;
+
+            string code = DreamCardProfile.LooksLikeDreamCode(entry.Snapshot.DreamCode)
+                ? DreamCardProfile.NormalizeDreamCode(entry.Snapshot.DreamCode)
+                : string.Empty;
+            string id = entry.Snapshot.Id ?? string.Empty;
+
+            if (!string.IsNullOrWhiteSpace(code) && Prefs.FavoriteIds.Contains(code))
+                return true;
+
             return !string.IsNullOrWhiteSpace(id) && Prefs.FavoriteIds.Contains(id);
         }
 
-        public bool ToggleFavorite(string? id)
+        public bool ToggleFavorite(DreamCatalogEntry? entry)
         {
-            if (string.IsNullOrWhiteSpace(id))
+            if (entry?.Snapshot == null)
                 return false;
 
+            string code = DreamCardProfile.LooksLikeDreamCode(entry.Snapshot.DreamCode)
+                ? DreamCardProfile.NormalizeDreamCode(entry.Snapshot.DreamCode)
+                : string.Empty;
+            string id = entry.Snapshot.Id ?? string.Empty;
+
+            bool wasFavorite = IsFavorite(entry);
             bool isNowFavorite;
-            if (Prefs.FavoriteIds.Contains(id))
+            if (wasFavorite)
             {
-                Prefs.FavoriteIds.Remove(id);
+                if (!string.IsNullOrWhiteSpace(code))
+                    Prefs.FavoriteIds.Remove(code);
+                if (!string.IsNullOrWhiteSpace(id))
+                    Prefs.FavoriteIds.Remove(id);
                 isNowFavorite = false;
             }
             else
             {
-                Prefs.FavoriteIds.Add(id);
+                string canonicalKey = !string.IsNullOrWhiteSpace(code) ? code : id;
+                if (string.IsNullOrWhiteSpace(canonicalKey))
+                    return false;
+
+                if (!string.IsNullOrWhiteSpace(id) && !string.Equals(id, canonicalKey, StringComparison.OrdinalIgnoreCase))
+                    Prefs.FavoriteIds.Remove(id);
+                Prefs.FavoriteIds.Add(canonicalKey);
                 isNowFavorite = true;
             }
 
             SavePrefs();
             return isNowFavorite;
+        }
+
+        public bool IsFavorite(string? idOrCode)
+        {
+            if (string.IsNullOrWhiteSpace(idOrCode))
+                return false;
+
+            if (Prefs.FavoriteIds.Contains(idOrCode))
+                return true;
+
+            if (DreamCardProfile.LooksLikeDreamCode(idOrCode))
+            {
+                string norm = DreamCardProfile.NormalizeDreamCode(idOrCode);
+                if (!string.IsNullOrWhiteSpace(norm) && Prefs.FavoriteIds.Contains(norm))
+                    return true;
+            }
+
+            DreamCatalogEntry? matched = FindEntryByIdOrCode(idOrCode);
+            return matched != null && IsFavorite(matched);
+        }
+
+        public bool ToggleFavorite(string? idOrCode)
+        {
+            if (string.IsNullOrWhiteSpace(idOrCode))
+                return false;
+
+            DreamCatalogEntry? matched = FindEntryByIdOrCode(idOrCode);
+            if (matched != null)
+                return ToggleFavorite(matched);
+
+            string canonical = DreamCardProfile.LooksLikeDreamCode(idOrCode)
+                ? DreamCardProfile.NormalizeDreamCode(idOrCode)
+                : idOrCode.Trim();
+
+            bool isNowFavorite;
+            if (Prefs.FavoriteIds.Contains(canonical) || Prefs.FavoriteIds.Contains(idOrCode))
+            {
+                Prefs.FavoriteIds.Remove(canonical);
+                Prefs.FavoriteIds.Remove(idOrCode);
+                isNowFavorite = false;
+            }
+            else
+            {
+                Prefs.FavoriteIds.Add(canonical);
+                isNowFavorite = true;
+            }
+
+            SavePrefs();
+            return isNowFavorite;
+        }
+
+        private DreamCatalogEntry? FindEntryByIdOrCode(string idOrCode)
+        {
+            string normCode = DreamCardProfile.LooksLikeDreamCode(idOrCode)
+                ? DreamCardProfile.NormalizeDreamCode(idOrCode)
+                : string.Empty;
+
+            foreach (DreamCatalogEntry entry in _entries)
+            {
+                if (!string.IsNullOrWhiteSpace(normCode) &&
+                    string.Equals(DreamCardProfile.NormalizeDreamCode(entry.Snapshot.DreamCode), normCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    return entry;
+                }
+
+                if (string.Equals(entry.Snapshot.Id, idOrCode, StringComparison.OrdinalIgnoreCase))
+                    return entry;
+            }
+
+            return null;
         }
 
         public bool IsVisited(string? id)

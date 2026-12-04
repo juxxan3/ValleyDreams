@@ -639,7 +639,7 @@ namespace ValleyDreams
 
         private void HandleStatusCommand(string command, string[] args)
         {
-            Monitor.Log("=== Valley Dreams v1.1.0 Status ===", LogLevel.Info);
+            Monitor.Log("=== Valley Dreams v1.1.1 Status ===", LogLevel.Info);
             bool hasBound = _catalog.HasActiveBoundDreamForCurrentSave(out string boundCode);
             Monitor.Log($"My Dream Code      : {_catalog.EnsureMyDreamCode()} (SaveBound={(hasBound ? boundCode : "none")}, theme={_catalog.Prefs.MyCardThemeId}, music={_catalog.Prefs.MyMusicTrackId}, host={_catalog.Prefs.MyHostArchetype})", LogLevel.Info);
             Monitor.Log($"Cloud Endpoint     : {(_submissionClient.IsCloudOnlineEnabled ? _config.SubmissionEndpointUrl : "Offline/Disabled")} (CacheMax={_config.CloudCacheMaxEntries})", LogLevel.Info);
@@ -654,7 +654,7 @@ namespace ValleyDreams
             for (int i = 0; i < _catalog.Entries.Count; i++)
             {
                 DreamCatalogEntry item = _catalog.Entries[i];
-                string fav = _catalog.IsFavorite(item.Snapshot.Id) ? "*" : "-";
+                string fav = _catalog.IsFavorite(item) ? "*" : "-";
                 string vis = _catalog.IsVisited(item.Snapshot.Id) ? "visited" : "new";
                 string origin = (item.IsOwnedByPlayer || item.IsLocalExport)
                     ? "mine"

@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
@@ -61,7 +62,8 @@ namespace ValleyDreams.Services
     {
         private static readonly JsonSerializerOptions WriteJsonOptions = new()
         {
-            WriteIndented = true
+            WriteIndented = true,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
         };
 
         private const ulong ScreenshotPollIntervalTicks = 6;

@@ -340,7 +340,7 @@ namespace ValleyDreams.UI
                 if (_filterMode == FilterMode.Cloud && !e.IsCloudOrigin)
                     continue;
 
-                if (_filterMode == FilterMode.Favorites && !_catalog.IsFavorite(e.Snapshot.Id))
+                if (_filterMode == FilterMode.Favorites && !_catalog.IsFavorite(e))
                     continue;
 
                 if (_filterMode == FilterMode.Vanilla && (e.Snapshot.DetectedMods?.Count ?? 0) > 0)
@@ -425,7 +425,7 @@ namespace ValleyDreams.UI
                 case SortMode.Favorites:
                     _filteredEntries.Sort((a, b) =>
                     {
-                        int favCmp = _catalog.IsFavorite(b.Snapshot.Id).CompareTo(_catalog.IsFavorite(a.Snapshot.Id));
+                        int favCmp = _catalog.IsFavorite(b).CompareTo(_catalog.IsFavorite(a));
                         if (favCmp != 0)
                             return favCmp;
                         return string.Compare(a.Snapshot.FarmName, b.Snapshot.FarmName, StringComparison.OrdinalIgnoreCase);
@@ -624,43 +624,8 @@ namespace ValleyDreams.UI
             _prevPageBounds = new Rectangle(pageStartX, pageY, prevBtnW, 40);
             _nextPageBounds = new Rectangle(pageStartX + prevBtnW + centerGap, pageY, nextBtnW, 40);
 
-            // Details View Bottom Bar (dynamically measured with Heart & Vote buttons)
-            int detailBtnY = yPositionOnScreen + height - 66;
-            string backLbl = _helper.Translation.Get("album.details.back");
-            string favLbl = _helper.Translation.Get("album.details.favorited");
-            string heartLbl = _helper.Translation.Get("community.heart.hearted");
-            string voteLbl = _helper.Translation.Get("community.vote.voted", new { rem = 3, max = 3 });
-            string delLbl = _helper.Translation.Get("album.details.delete_button");
-            string repLbl = _helper.Translation.Get("album.details.report_button");
-            string visitLbl = _helper.Translation.Get("album.card.board_button");
-
-            int backW = Math.Max(96, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, backLbl, hasIcon: false, height: 44, horizontalPad: 22));
-            int favW = Math.Max(126, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, favLbl, hasIcon: true, height: 44, horizontalPad: 20));
-            int heartW = Math.Max(118, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, heartLbl, hasIcon: true, height: 44, horizontalPad: 20));
-            int voteW = Math.Max(140, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, voteLbl, hasIcon: true, height: 44, horizontalPad: 20));
-            int secW = Math.Max(
-                DreamUiTheme.MeasureButtonWidth(Game1.smallFont, delLbl, hasIcon: true, height: 44, horizontalPad: 20),
-                DreamUiTheme.MeasureButtonWidth(Game1.smallFont, repLbl, hasIcon: true, height: 44, horizontalPad: 20));
-            int visitW = Math.Max(168, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, visitLbl, hasIcon: true, height: 44, horizontalPad: 24));
-
-            int totalDetailBtnsW = backW + favW + heartW + voteW + secW + visitW + 5 * 8;
-            if (totalDetailBtnsW > innerW)
-            {
-                float r = (innerW - 5 * 8) / (float)(backW + favW + heartW + voteW + secW + visitW);
-                backW = Math.Max(82, (int)(backW * r));
-                favW = Math.Max(104, (int)(favW * r));
-                heartW = Math.Max(98, (int)(heartW * r));
-                voteW = Math.Max(112, (int)(voteW * r));
-                secW = Math.Max(96, (int)(secW * r));
-                visitW = Math.Max(140, innerW - 5 * 8 - backW - favW - heartW - voteW - secW);
-            }
-
-            _detailBackBtnBounds = new Rectangle(innerX, detailBtnY, backW, 44);
-            _detailVisitBtnBounds = new Rectangle(innerX + innerW - visitW, detailBtnY, visitW, 44);
-            _detailSecondaryActionBtnBounds = new Rectangle(_detailVisitBtnBounds.X - 8 - secW, detailBtnY, secW, 44);
-            _detailVoteBtnBounds = new Rectangle(_detailSecondaryActionBtnBounds.X - 8 - voteW, detailBtnY, voteW, 44);
-            _detailHeartBtnBounds = new Rectangle(_detailVoteBtnBounds.X - 8 - heartW, detailBtnY, heartW, 44);
-            _detailFavBtnBounds = new Rectangle(_detailHeartBtnBounds.X - 8 - favW, detailBtnY, favW, 44);
+            // Details View Bottom Bar (dynamically laid out for active entry buttons, zero overlap)
+            LayoutDetailBottomBar(_selectedDetailEntry);
 
             // Inline Code-Confirmed Deletion Modal
             int delModalW = Math.Clamp(width - 160, 520, 640);
@@ -853,7 +818,7 @@ namespace ValleyDreams.UI
                 int pad = 10;
                 int previewH = Math.Clamp((int)(cardH * 0.42f), 74, 118);
                 var previewBounds = new Rectangle(x + pad, y + pad, cardW - pad * 2, previewH);
-                var starBounds = new Rectangle(previewBounds.Right - 30, previewBounds.Y + 6, 24, 24);
+                var starBounds = new Rectangle(previewBounds.Right - 36, previewBounds.Y + 4, 32, 32);
 
                 int visitW = Math.Clamp(cardW / 3 + 12, 92, 124);
                 int visitH = 34;
@@ -906,11 +871,100 @@ namespace ValleyDreams.UI
             Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("album.search.code_not_found", new { code = displayCode }), HUDMessage.error_type));
         }
 
+        private void LayoutDetailBottomBar(DreamCatalogEntry? entry)
+        {
+            int padX = 28;
+            int innerX = xPositionOnScreen + padX;
+            int innerW = Math.Max(420, width - padX * 2);
+            int detailBtnY = yPositionOnScreen + height - 66;
+            const int btnH = 44;
+            const int gap = 8;
+
+            bool isCloud = entry?.IsCloudOrigin == true;
+            bool isOwned = entry != null && (entry.IsOwnedByPlayer || entry.IsLocalExport);
+            bool showSecondary = entry != null && (isOwned || isCloud);
+
+            string backLbl = _helper.Translation.Get("album.details.back");
+            string favLbl = _helper.Translation.Get("album.details.favorited");
+            string heartLbl = _helper.Translation.Get("community.heart.hearted");
+            string voteLbl = _helper.Translation.Get("community.vote.voted", new { rem = _catalog.RemainingWeeklyVotes, max = _catalog.MaxWeeklyVotes });
+            string secLbl = isOwned
+                ? _helper.Translation.Get("album.details.delete_button").ToString()
+                : _helper.Translation.Get("album.details.report_button").ToString();
+            string visitLbl = _helper.Translation.Get("album.card.board_button");
+
+            int backW = Math.Max(92, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, backLbl, hasIcon: false, height: btnH, horizontalPad: 22));
+            int favW = Math.Max(124, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, favLbl, hasIcon: true, height: btnH, horizontalPad: 20));
+            int heartW = isCloud ? Math.Max(114, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, heartLbl, hasIcon: true, height: btnH, horizontalPad: 20)) : 0;
+            int voteW = isCloud ? Math.Max(136, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, voteLbl, hasIcon: true, height: btnH, horizontalPad: 20)) : 0;
+            int secW = showSecondary ? Math.Max(108, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, secLbl, hasIcon: true, height: btnH, horizontalPad: 20)) : 0;
+            int visitW = Math.Max(158, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, visitLbl, hasIcon: true, height: btnH, horizontalPad: 24));
+
+            // Count active buttons to guarantee zero overlap even on narrow viewports
+            int activeCount = 3 + (isCloud ? 2 : 0) + (showSecondary ? 1 : 0);
+            int totalGap = (activeCount - 1) * gap;
+            int sumW = backW + favW + heartW + voteW + secW + visitW;
+            int maxContentW = Math.Max(320, innerW - totalGap);
+
+            if (sumW > maxContentW)
+            {
+                float ratio = maxContentW / (float)sumW;
+                backW = Math.Max(68, (int)Math.Floor(backW * ratio));
+                favW = Math.Max(84, (int)Math.Floor(favW * ratio));
+                if (isCloud)
+                {
+                    heartW = Math.Max(78, (int)Math.Floor(heartW * ratio));
+                    voteW = Math.Max(88, (int)Math.Floor(voteW * ratio));
+                }
+                if (showSecondary)
+                    secW = Math.Max(76, (int)Math.Floor(secW * ratio));
+
+                int usedWithoutVisit = backW + favW + heartW + voteW + secW;
+                visitW = Math.Max(96, maxContentW - usedWithoutVisit);
+            }
+
+            _detailBackBtnBounds = new Rectangle(innerX, detailBtnY, backW, btnH);
+
+            int rightCursor = innerX + innerW;
+            _detailVisitBtnBounds = new Rectangle(rightCursor - visitW, detailBtnY, visitW, btnH);
+            rightCursor = _detailVisitBtnBounds.X - gap;
+
+            if (showSecondary)
+            {
+                _detailSecondaryActionBtnBounds = new Rectangle(rightCursor - secW, detailBtnY, secW, btnH);
+                rightCursor = _detailSecondaryActionBtnBounds.X - gap;
+            }
+            else
+            {
+                _detailSecondaryActionBtnBounds = Rectangle.Empty;
+            }
+
+            if (isCloud)
+            {
+                _detailVoteBtnBounds = new Rectangle(rightCursor - voteW, detailBtnY, voteW, btnH);
+                rightCursor = _detailVoteBtnBounds.X - gap;
+
+                _detailHeartBtnBounds = new Rectangle(rightCursor - heartW, detailBtnY, heartW, btnH);
+                rightCursor = _detailHeartBtnBounds.X - gap;
+            }
+            else
+            {
+                _detailVoteBtnBounds = Rectangle.Empty;
+                _detailHeartBtnBounds = Rectangle.Empty;
+            }
+
+            // Guarantee Favorite button never overlaps Back button and is never Rectangle.Empty
+            int favX = Math.Max(_detailBackBtnBounds.Right + gap, rightCursor - favW);
+            int clampedFavW = Math.Max(64, Math.Min(favW, rightCursor - favX));
+            _detailFavBtnBounds = new Rectangle(favX, detailBtnY, clampedFavW, btnH);
+        }
+
         private void OpenDetailsFor(DreamCatalogEntry entry)
         {
             _selectedDetailEntry = entry;
             _pendingReportConfirmCode = null;
             _isZoomingMap = false;
+            LayoutDetailBottomBar(entry);
         }
 
         private void DownloadCloudDreamAndOpen(string dreamCode, bool autoVisit)
@@ -1103,7 +1157,8 @@ namespace ValleyDreams.UI
 
                 foreach (CardLayout card in _cardLayouts)
                 {
-                    if (card.CardBounds.Contains(x, y) && !card.StarButtonBounds.Contains(x, y) && !card.VisitButtonBounds.Contains(x, y))
+                    Rectangle starHit = new(card.StarButtonBounds.X, card.StarButtonBounds.Y - 3, card.StarButtonBounds.Width, card.StarButtonBounds.Height + 3);
+                    if (card.CardBounds.Contains(x, y) && !starHit.Contains(x, y) && !card.VisitButtonBounds.Contains(x, y))
                     {
                         _hoverTooltipTitle = $"{card.Entry.Snapshot.FarmName} ({card.Entry.Snapshot.DreamCode})";
                         _hoverTooltipSubtitle = _helper.Translation.Get("album.card.hover_hint");
@@ -1352,9 +1407,11 @@ namespace ValleyDreams.UI
 
             foreach (CardLayout card in _cardLayouts)
             {
-                if (card.StarButtonBounds.Contains(x, y))
+                // Tolerate the -3px visual hover lift on StarButtonBounds BEFORE checking CardBounds
+                Rectangle starHit = new(card.StarButtonBounds.X, card.StarButtonBounds.Y - 3, card.StarButtonBounds.Width, card.StarButtonBounds.Height + 3);
+                if (starHit.Contains(x, y))
                 {
-                    bool nowFav = _catalog.ToggleFavorite(card.Entry.Snapshot.Id);
+                    bool nowFav = _catalog.ToggleFavorite(card.Entry);
                     PlaySafeSound(nowFav ? "coin" : "smallSelect");
                     if (_filterMode == FilterMode.Favorites || _sortMode == SortMode.Favorites)
                     {
@@ -1425,8 +1482,13 @@ namespace ValleyDreams.UI
 
             if (_detailFavBtnBounds.Contains(x, y))
             {
-                bool nowFav = _catalog.ToggleFavorite(entry.Snapshot.Id);
+                bool nowFav = _catalog.ToggleFavorite(entry);
                 PlaySafeSound(nowFav ? "coin" : "smallSelect");
+                if (_filterMode == FilterMode.Favorites || _sortMode == SortMode.Favorites)
+                {
+                    ApplyFilterAndSort();
+                    RebuildCardGrid();
+                }
                 return;
             }
 
@@ -2394,15 +2456,18 @@ namespace ValleyDreams.UI
                 }
             }
 
-            // Favorite star top-right of photo
-            bool isFav = _catalog.IsFavorite(snap.Id);
-            bool starHover = card.StarButtonBounds.Contains(mx, my);
-            b.Draw(Game1.staminaRect, drawStar, new Color(30, 22, 16) * (starHover ? 0.92f : 0.72f));
+            // Favorite star top-right of photo (32x32 crisp hitbox)
+            bool isFav = _catalog.IsFavorite(entry);
+            Rectangle starHit = new(card.StarButtonBounds.X, card.StarButtonBounds.Y - 3, card.StarButtonBounds.Width, card.StarButtonBounds.Height + 3);
+            bool starHover = starHit.Contains(mx, my);
+            Color starBorder = (isFav || starHover) ? DreamUiTheme.GoldAccent : new Color(96, 74, 52);
+            b.Draw(Game1.staminaRect, new Rectangle(drawStar.X - 1, drawStar.Y - 1, drawStar.Width + 2, drawStar.Height + 2), starBorder * 0.92f);
+            b.Draw(Game1.staminaRect, drawStar, new Color(30, 22, 16) * (starHover ? 0.94f : 0.78f));
             DreamPixelIcons.Draw(
                 b,
                 isFav ? DreamIconKind.StarFilled : DreamIconKind.StarOutline,
-                new Rectangle(drawStar.X + 3, drawStar.Y + 3, 18, 18),
-                isFav ? new Color(255, 218, 66) : new Color(240, 232, 216));
+                new Rectangle(drawStar.X + 5, drawStar.Y + 5, 22, 22),
+                isFav ? new Color(255, 218, 66) : new Color(244, 236, 220));
 
             // Season pill bottom-left of photo
             string seasonLabel = LocalizeSeason(snap.Season);
@@ -2499,6 +2564,7 @@ namespace ValleyDreams.UI
 
         private void DrawDetailModal(SpriteBatch b, DreamCatalogEntry entry, int mx, int my)
         {
+            LayoutDetailBottomBar(entry);
             DreamFarmSnapshot snap = entry.Snapshot;
             DreamCardThemePalette palette = DreamCardRenderer.GetPalette(snap.CardThemeId);
 
@@ -2727,7 +2793,7 @@ namespace ValleyDreams.UI
                 b, _detailBackBtnBounds, _helper.Translation.Get("album.details.back"),
                 Game1.smallFont, ButtonStyle.Neutral, _detailBackBtnBounds.Contains(mx, my), textScale: 1f);
 
-            bool isFav = _catalog.IsFavorite(snap.Id);
+            bool isFav = _catalog.IsFavorite(entry);
             DreamUiTheme.DrawStyledButton(
                 b, _detailFavBtnBounds,
                 _helper.Translation.Get(isFav ? "album.details.favorited" : "album.details.favorite"),

@@ -1314,15 +1314,15 @@ namespace ValleyDreams.Services
                 return false;
             }
 
-            if (IsInInteriorTour && _btnExitInteriorBounds.Contains(mx, my))
+            if (IsInInteriorTour && !_btnExitInteriorBounds.IsEmpty && _btnExitInteriorBounds.Contains(mx, my))
             {
                 ExitInteriorToTourFarm();
                 return true;
             }
 
-            if (_btnFavBounds.Contains(mx, my) && ActiveEntry != null)
+            if (ActiveEntry != null && !_btnFavBounds.IsEmpty && _btnFavBounds.Contains(mx, my))
             {
-                bool nowFav = _catalog.ToggleFavorite(ActiveEntry.Snapshot.Id);
+                bool nowFav = _catalog.ToggleFavorite(ActiveEntry);
                 PlaySafeSound(nowFav ? "coin" : "smallSelect", "smallSelect");
                 return true;
             }
@@ -1566,7 +1566,7 @@ namespace ValleyDreams.Services
         private void DrawInteractiveTourHudBar(SpriteBatch b, int mx, int my)
         {
             DreamFarmSnapshot snap = ActiveEntry!.Snapshot;
-            bool isFav = _catalog.IsFavorite(snap.Id);
+            bool isFav = _catalog.IsFavorite(ActiveEntry);
             bool paused = _getConfig().PauseTimeDuringTour;
             bool insideInterior = IsInInteriorTour;
             bool showReportBtn = ActiveEntry.IsCloudOrigin &&
