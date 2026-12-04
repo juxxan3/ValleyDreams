@@ -1013,7 +1013,9 @@ namespace ValleyDreams.Services
             }
 
             // Smooth upgrade migration: if current draft code is already owned by this exact farm name, bind it
-            string currentFarmName = Game1.player?.farmName?.Value ?? string.Empty;
+            string currentFarmName = !string.IsNullOrWhiteSpace(Game1.player?.farmName?.Value)
+                ? Game1.player.farmName.Value.Trim()
+                : (Game1.MasterPlayer?.farmName?.Value?.Trim() ?? string.Empty);
             if (!string.IsNullOrWhiteSpace(currentFarmName) && DreamCardProfile.LooksLikeDreamCode(Prefs.MyDreamCode))
             {
                 OwnedDreamRecord? existing = FindOwnedRecord(Prefs.MyDreamCode);

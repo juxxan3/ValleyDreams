@@ -206,8 +206,9 @@ namespace ValleyDreams.UI
 
             _searchBox = new TextBox(textBoxTex, null, Game1.smallFont, DreamUiTheme.InkPrimary)
             {
+                limitWidth = false,
                 textLimit = 48,
-                limitWidth = false
+                Width = 360
             };
 
             string defaultAuthor = !string.IsNullOrWhiteSpace(_catalog.Prefs.DefaultAuthorName)
@@ -223,31 +224,35 @@ namespace ValleyDreams.UI
 
             _authorBox = new TextBox(textBoxTex, null, Game1.smallFont, DreamUiTheme.InkPrimary)
             {
-                Text = defaultAuthor,
+                limitWidth = false,
                 textLimit = 32,
-                limitWidth = false
+                Width = 360
             };
+            _authorBox.Text = defaultAuthor;
 
             _welcomeBox = new TextBox(textBoxTex, null, Game1.smallFont, DreamUiTheme.InkPrimary)
             {
-                Text = defaultWelcome,
+                limitWidth = false,
                 textLimit = DreamCardProfile.MaxWelcomeLength,
-                limitWidth = false
+                Width = 360
             };
+            _welcomeBox.Text = defaultWelcome;
 
             _tourLineBox = new TextBox(textBoxTex, null, Game1.smallFont, DreamUiTheme.InkPrimary)
             {
-                Text = _catalog.Prefs.MyHostTourLine ?? string.Empty,
+                limitWidth = false,
                 textLimit = 100,
-                limitWidth = false
+                Width = 360
             };
+            _tourLineBox.Text = _catalog.Prefs.MyHostTourLine ?? string.Empty;
 
             _deleteConfirmBox = new TextBox(textBoxTex, null, Game1.smallFont, DreamUiTheme.InkPrimary)
             {
-                Text = string.Empty,
+                limitWidth = false,
                 textLimit = 16,
-                limitWidth = false
+                Width = 360
             };
+            _deleteConfirmBox.Text = string.Empty;
 
             _liveStats = _exporter.GetLiveFarmPreviewStats();
             ApplyFilterAndSort();
@@ -288,16 +293,28 @@ namespace ValleyDreams.UI
 
         private void PersistMyCardProfile()
         {
+            string authorToSave = (_authorBox.Width <= 0 && string.IsNullOrWhiteSpace(_authorBox.Text))
+                ? (_catalog.Prefs.DefaultAuthorName ?? string.Empty)
+                : (_authorBox.Text ?? string.Empty);
+
+            string welcomeToSave = (_welcomeBox.Width <= 0 && string.IsNullOrWhiteSpace(_welcomeBox.Text))
+                ? (_catalog.Prefs.LastWelcomeMessage ?? string.Empty)
+                : (_welcomeBox.Text ?? string.Empty);
+
+            string tourLineToSave = (_tourLineBox.Width <= 0 && string.IsNullOrWhiteSpace(_tourLineBox.Text))
+                ? (_catalog.Prefs.MyHostTourLine ?? string.Empty)
+                : (_tourLineBox.Text ?? string.Empty);
+
             _catalog.SaveCardProfile(
                 _myDreamCode,
                 _myThemeId,
                 _myStampId,
                 new List<string>(_myTags),
-                _authorBox.Text ?? string.Empty,
-                _welcomeBox.Text ?? string.Empty,
+                authorToSave,
+                welcomeToSave,
                 CurrentMusicTrackId,
                 CurrentHostArchetype,
-                _tourLineBox.Text ?? string.Empty);
+                tourLineToSave);
         }
 
         protected override void cleanupBeforeExit()

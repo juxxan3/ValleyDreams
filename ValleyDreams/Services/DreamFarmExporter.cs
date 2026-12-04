@@ -112,6 +112,19 @@ namespace ValleyDreams.Services
             _onExportCompleted = onExportCompleted;
         }
 
+        public static string ResolveCurrentFarmName()
+        {
+            string? playerFarm = Game1.player?.farmName?.Value;
+            if (!string.IsNullOrWhiteSpace(playerFarm))
+                return playerFarm.Trim();
+
+            string? masterFarm = Game1.MasterPlayer?.farmName?.Value;
+            if (!string.IsNullOrWhiteSpace(masterFarm))
+                return masterFarm.Trim();
+
+            return "My Farm";
+        }
+
         public LiveFarmPreviewStats GetLiveFarmPreviewStats()
         {
             if (!Context.IsWorldReady || Game1.getFarm() is not Farm farm)
@@ -136,9 +149,7 @@ namespace ValleyDreams.Services
 
             return new LiveFarmPreviewStats
             {
-                FarmName = string.IsNullOrWhiteSpace(Game1.player?.farmName?.Value)
-                    ? "My Farm"
-                    : Game1.player.farmName.Value.Trim(),
+                FarmName = ResolveCurrentFarmName(),
                 Season = string.IsNullOrWhiteSpace(Game1.currentSeason) ? "spring" : Game1.currentSeason,
                 FarmTypeId = Game1.GetFarmTypeID(),
                 BuildingsCount = buildings,
@@ -172,9 +183,7 @@ namespace ValleyDreams.Services
 
             try
             {
-                string farmName = string.IsNullOrWhiteSpace(Game1.player?.farmName?.Value)
-                    ? "My Farm"
-                    : Game1.player.farmName.Value.Trim();
+                string farmName = ResolveCurrentFarmName();
 
                 string authorName = !string.IsNullOrWhiteSpace(customAuthor)
                     ? customAuthor.Trim()

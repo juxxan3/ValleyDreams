@@ -64,8 +64,9 @@ namespace ValleyDreams.UI
 
             _searchBox = new TextBox(tbTex, null, Game1.smallFont, DreamUiTheme.InkPrimary)
             {
+                limitWidth = false,
                 textLimit = 40,
-                limitWidth = false
+                Width = 360
             };
 
             RefreshFilter();

@@ -52,7 +52,7 @@ namespace ValleyDreams.Services
     public sealed class DreamSubmissionClient
     {
         private const int CooldownSeconds = 10;
-        private const string ClientVersionHeaderValue = "1.1.1";
+        private const string ClientVersionHeaderValue = "1.1.2";
         private const int TargetMaxUploadBytes = 700_000;
         private const int MinAllowedPreviewBase64Chars = 12_000;
         private const int MaxPreviewRawBytes = 375_000;
@@ -281,7 +281,7 @@ namespace ValleyDreams.Services
             }
 
             // Guarantee an EditToken is created and persisted in player_prefs.json BEFORE export/upload
-            string resolvedFarmName = Game1.player?.farmName?.Value ?? "Dream Farm";
+            string resolvedFarmName = DreamFarmExporter.ResolveCurrentFarmName();
             string resolvedAuthor = string.IsNullOrWhiteSpace(authorName) ? (Game1.player?.Name ?? "Farmer") : authorName.Trim();
             OwnedDreamRecord ensuredRecord = _catalog.EnsureOwnedEditToken(normalizedCode, resolvedFarmName, resolvedAuthor);
 
