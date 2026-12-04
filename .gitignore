@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.pdb
+*.zip
+config.json
+data/
+Exports/
+Cache/
+Panel_Alcalde_ValleyDreams.html
