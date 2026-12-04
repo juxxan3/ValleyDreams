@@ -1,0 +1,1356 @@
+{
+  "SchemaVersion": "1.0",
+  "Id": "sample_valley_welcome",
+  "DreamCode": "VD-1000-0001",
+  "CardThemeId": "sunny_meadow",
+  "CardStampId": "sunflower",
+  "CardTags": [
+    "cozy",
+    "vanilla"
+  ],
+  "FarmName": "Sunrise Postcard Farm",
+  "AuthorName": "MayorLewis",
+  "WelcomeMessage": "Welcome to Valley Dreams! Stroll down the lantern boulevard, inspect the spring blooms, and export your own farm with F8!",
+  "Season": "spring",
+  "FarmTypeId": "0",
+  "MapPath": "Maps\\Farm",
+  "ExportedAtUtc": "2026-12-03T12:00:00Z",
+  "Buildings": [
+    {
+      "BuildingType": "Coop",
+      "TileX": 42,
+      "TileY": 17,
+      "SkinId": null,
+      "PaintBuildingColor": {
+        "Hue": 185,
+        "Saturation": -15,
+        "Lightness": 12
+      },
+      "PaintRoofColor": {
+        "Hue": 35,
+        "Saturation": 10,
+        "Lightness": 8
+      },
+      "PaintTrimColor": null
+    },
+    {
+      "BuildingType": "Barn",
+      "TileX": 42,
+      "TileY": 24,
+      "SkinId": null,
+      "PaintBuildingColor": {
+        "Hue": 4,
+        "Saturation": 15,
+        "Lightness": -5
+      },
+      "PaintRoofColor": {
+        "Hue": 42,
+        "Saturation": -10,
+        "Lightness": 15
+      },
+      "PaintTrimColor": null
+    },
+    {
+      "BuildingType": "Silo",
+      "TileX": 50,
+      "TileY": 25,
+      "SkinId": null,
+      "PaintBuildingColor": null,
+      "PaintRoofColor": null,
+      "PaintTrimColor": null
+    },
+    {
+      "BuildingType": "Well",
+      "TileX": 66,
+      "TileY": 24,
+      "SkinId": null,
+      "PaintBuildingColor": null,
+      "PaintRoofColor": null,
+      "PaintTrimColor": null
+    }
+  ],
+  "Objects": [
+    {
+      "QualifiedItemId": "(BC)8",
+      "TileX": 57,
+      "TileY": 19,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)8",
+      "TileX": 68,
+      "TileY": 18,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)152",
+      "TileX": 54,
+      "TileY": 14,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)152",
+      "TileX": 60,
+      "TileY": 14,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)152",
+      "TileX": 68,
+      "TileY": 14,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)152",
+      "TileX": 73,
+      "TileY": 14,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)10",
+      "TileX": 54,
+      "TileY": 20,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)10",
+      "TileX": 54,
+      "TileY": 22,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)108",
+      "TileX": 61,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)108",
+      "TileX": 64,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(BC)108",
+      "TileX": 65,
+      "TileY": 23,
+      "Flipped": false,
+      "IsBigCraftable": true
+    },
+    {
+      "QualifiedItemId": "(O)298",
+      "TileX": 65,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": false
+    },
+    {
+      "QualifiedItemId": "(O)298",
+      "TileX": 66,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": false
+    },
+    {
+      "QualifiedItemId": "(O)298",
+      "TileX": 67,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": false
+    },
+    {
+      "QualifiedItemId": "(O)298",
+      "TileX": 68,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": false
+    },
+    {
+      "QualifiedItemId": "(O)298",
+      "TileX": 69,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": false
+    },
+    {
+      "QualifiedItemId": "(O)298",
+      "TileX": 70,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": false
+    },
+    {
+      "QualifiedItemId": "(O)298",
+      "TileX": 71,
+      "TileY": 17,
+      "Flipped": false,
+      "IsBigCraftable": false
+    }
+  ],
+  "Flooring": [
+    {
+      "TileX": 52,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 52,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 53,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 53,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 54,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 54,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 55,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 55,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 56,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 56,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 57,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 57,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 58,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 58,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 59,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 59,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 60,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 60,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 61,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 61,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 62,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 62,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 63,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 63,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 64,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 64,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 65,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 65,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 66,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 66,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 67,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 67,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 68,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 68,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 69,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 69,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 70,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 70,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 71,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 71,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 72,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 72,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 73,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 73,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 74,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 74,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 75,
+      "TileY": 15,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 75,
+      "TileY": 16,
+      "WhichFloor": "1"
+    },
+    {
+      "TileX": 62,
+      "TileY": 17,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 17,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 62,
+      "TileY": 18,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 18,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 62,
+      "TileY": 19,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 19,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 62,
+      "TileY": 20,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 20,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 62,
+      "TileY": 21,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 21,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 62,
+      "TileY": 22,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 22,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 62,
+      "TileY": 23,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 23,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 62,
+      "TileY": 24,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 63,
+      "TileY": 24,
+      "WhichFloor": "6"
+    },
+    {
+      "TileX": 53,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 53,
+      "TileY": 19,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 53,
+      "TileY": 20,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 53,
+      "TileY": 21,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 53,
+      "TileY": 22,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 53,
+      "TileY": 23,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 53,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 54,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 54,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 55,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 55,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 56,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 56,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 57,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 57,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 58,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 58,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 59,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 59,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 60,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 60,
+      "TileY": 24,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 61,
+      "TileY": 18,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 61,
+      "TileY": 19,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 61,
+      "TileY": 20,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 61,
+      "TileY": 21,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 61,
+      "TileY": 22,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 61,
+      "TileY": 23,
+      "WhichFloor": "0"
+    },
+    {
+      "TileX": 61,
+      "TileY": 24,
+      "WhichFloor": "0"
+    }
+  ],
+  "Trees": [
+    {
+      "TileX": 49,
+      "TileY": 14,
+      "TreeType": "1",
+      "GrowthStage": 5,
+      "Stump": false
+    },
+    {
+      "TileX": 47,
+      "TileY": 18,
+      "TreeType": "2",
+      "GrowthStage": 5,
+      "Stump": false
+    },
+    {
+      "TileX": 49,
+      "TileY": 23,
+      "TreeType": "3",
+      "GrowthStage": 5,
+      "Stump": false
+    },
+    {
+      "TileX": 73,
+      "TileY": 13,
+      "TreeType": "2",
+      "GrowthStage": 5,
+      "Stump": false
+    },
+    {
+      "TileX": 74,
+      "TileY": 20,
+      "TreeType": "1",
+      "GrowthStage": 5,
+      "Stump": false
+    }
+  ],
+  "FruitTrees": [
+    {
+      "TileX": 54,
+      "TileY": 27,
+      "TreeId": "628",
+      "GrowthStage": 4
+    },
+    {
+      "TileX": 58,
+      "TileY": 27,
+      "TreeId": "629",
+      "GrowthStage": 4
+    },
+    {
+      "TileX": 62,
+      "TileY": 27,
+      "TreeId": "633",
+      "GrowthStage": 4
+    }
+  ],
+  "Crops": [
+    {
+      "TileX": 55,
+      "TileY": 20,
+      "SeedId": "472",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 56,
+      "TileY": 20,
+      "SeedId": "472",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 57,
+      "TileY": 20,
+      "SeedId": "472",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 58,
+      "TileY": 20,
+      "SeedId": "472",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 59,
+      "TileY": 20,
+      "SeedId": "472",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 55,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 56,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 57,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 58,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 59,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 55,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 56,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 57,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 58,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 59,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 55,
+      "TileY": 23,
+      "SeedId": "474",
+      "CurrentPhase": 5,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 56,
+      "TileY": 23,
+      "SeedId": "474",
+      "CurrentPhase": 5,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 57,
+      "TileY": 23,
+      "SeedId": "474",
+      "CurrentPhase": 5,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 58,
+      "TileY": 23,
+      "SeedId": "474",
+      "CurrentPhase": 5,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 59,
+      "TileY": 23,
+      "SeedId": "474",
+      "CurrentPhase": 5,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 66,
+      "TileY": 19,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 67,
+      "TileY": 19,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 68,
+      "TileY": 19,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 69,
+      "TileY": 19,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 70,
+      "TileY": 19,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 66,
+      "TileY": 20,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 67,
+      "TileY": 20,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 68,
+      "TileY": 20,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 69,
+      "TileY": 20,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 70,
+      "TileY": 20,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 66,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 67,
+      "TileY": 21,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 68,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 69,
+      "TileY": 21,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 70,
+      "TileY": 21,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 66,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 67,
+      "TileY": 22,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 68,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 69,
+      "TileY": 22,
+      "SeedId": "427",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    },
+    {
+      "TileX": 70,
+      "TileY": 22,
+      "SeedId": "745",
+      "CurrentPhase": 4,
+      "FullyGrown": true,
+      "Watered": true
+    }
+  ],
+  "Furniture": [
+    {
+      "QualifiedItemId": "(F)192",
+      "TileX": 60,
+      "TileY": 17,
+      "CurrentRotation": 0
+    },
+    {
+      "QualifiedItemId": "(F)192",
+      "TileX": 65,
+      "TileY": 17,
+      "CurrentRotation": 0
+    }
+  ],
+  "Grass": [
+    {
+      "TileX": 44,
+      "TileY": 29,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 44,
+      "TileY": 30,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 44,
+      "TileY": 31,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 45,
+      "TileY": 29,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 45,
+      "TileY": 30,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 45,
+      "TileY": 31,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 46,
+      "TileY": 29,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 46,
+      "TileY": 30,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 46,
+      "TileY": 31,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 47,
+      "TileY": 29,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 47,
+      "TileY": 30,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 47,
+      "TileY": 31,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 48,
+      "TileY": 29,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 48,
+      "TileY": 30,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 48,
+      "TileY": 31,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 49,
+      "TileY": 29,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 49,
+      "TileY": 30,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 49,
+      "TileY": 31,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 50,
+      "TileY": 29,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 50,
+      "TileY": 30,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    },
+    {
+      "TileX": 50,
+      "TileY": 31,
+      "GrassType": 1,
+      "NumberOfWeeds": 4
+    }
+  ],
+  "HostSign": {
+    "TileX": 67,
+    "TileY": 16,
+    "AuthorDisplay": "MayorLewis",
+    "Message": "Welcome to Valley Dreams! Step inside the farmhouse to see Free Decor books & coffee, or press F7 on your own farm!"
+  },
+  "HouseInterior": {
+    "InteriorKey": "FarmHouse",
+    "MapPath": "Maps\\FarmHouse1",
+    "UpgradeLevel": 1,
+    "SourceBuildingTileX": 64,
+    "SourceBuildingTileY": 14,
+    "Wallpapers": {
+      "0": "11",
+      "1": "11"
+    },
+    "Floors": {
+      "0": "1",
+      "1": "1"
+    },
+    "Furniture": [
+      {
+        "QualifiedItemId": "(F)1120",
+        "TileX": 14,
+        "TileY": 6,
+        "CurrentRotation": 0,
+        "HeldObjectQualifiedId": null
+      },
+      {
+        "QualifiedItemId": "(F)1308",
+        "TileX": 12,
+        "TileY": 4,
+        "CurrentRotation": 0,
+        "HeldObjectQualifiedId": null
+      },
+      {
+        "QualifiedItemId": "(F)1451",
+        "TileX": 13,
+        "TileY": 8,
+        "CurrentRotation": 0,
+        "HeldObjectQualifiedId": null
+      },
+      {
+        "QualifiedItemId": "(F)1443",
+        "TileX": 17,
+        "TileY": 4,
+        "CurrentRotation": 0,
+        "HeldObjectQualifiedId": null
+      },
+      {
+        "QualifiedItemId": "(F)288",
+        "TileX": 12,
+        "TileY": 7,
+        "CurrentRotation": 0,
+        "HeldObjectQualifiedId": null
+      },
+      {
+        "QualifiedItemId": "(F)1376",
+        "TileX": 10,
+        "TileY": 4,
+        "CurrentRotation": 0,
+        "HeldObjectQualifiedId": null
+      }
+    ],
+    "Objects": [],
+    "FreeDecor": [
+      {
+        "Id": "sample_h1",
+        "LocationKey": "FarmHouse",
+        "QualifiedItemId": "(O)395",
+        "WorldX": 932.0,
+        "WorldY": 420.0,
+        "Scale": 0.75,
+        "Flipped": false,
+        "LayerMode": "tabletop",
+        "ElevationPx": 6
+      },
+      {
+        "Id": "sample_h2",
+        "LocationKey": "FarmHouse",
+        "QualifiedItemId": "(O)Book_Trash",
+        "WorldX": 972.0,
+        "WorldY": 422.0,
+        "Scale": 0.75,
+        "Flipped": false,
+        "LayerMode": "tabletop",
+        "ElevationPx": 6
+      },
+      {
+        "Id": "sample_h3",
+        "LocationKey": "FarmHouse",
+        "QualifiedItemId": "(O)221",
+        "WorldX": 952.0,
+        "WorldY": 444.0,
+        "Scale": 0.75,
+        "Flipped": false,
+        "LayerMode": "tabletop",
+        "ElevationPx": 4
+      },
+      {
+        "Id": "sample_h4",
+        "LocationKey": "FarmHouse",
+        "QualifiedItemId": "(O)591",
+        "WorldX": 800.0,
+        "WorldY": 318.0,
+        "Scale": 0.75,
+        "Flipped": true,
+        "LayerMode": "tabletop",
+        "ElevationPx": 8
+      }
+    ]
+  },
+  "ShedInteriors": [],
+  "FreeDecor": [
+    {
+      "Id": "sample_f1",
+      "LocationKey": "Farm",
+      "QualifiedItemId": "(O)395",
+      "WorldX": 3868.0,
+      "WorldY": 1114.0,
+      "Scale": 0.75,
+      "Flipped": false,
+      "LayerMode": "tabletop",
+      "ElevationPx": 4
+    },
+    {
+      "Id": "sample_f2",
+      "LocationKey": "Farm",
+      "QualifiedItemId": "(O)Book_Trash",
+      "WorldX": 3902.0,
+      "WorldY": 1116.0,
+      "Scale": 0.75,
+      "Flipped": false,
+      "LayerMode": "tabletop",
+      "ElevationPx": 4
+    },
+    {
+      "Id": "sample_f3",
+      "LocationKey": "Farm",
+      "QualifiedItemId": "(O)421",
+      "WorldX": 4188.0,
+      "WorldY": 1112.0,
+      "Scale": 0.75,
+      "Flipped": false,
+      "LayerMode": "tabletop",
+      "ElevationPx": 4
+    }
+  ],
+  "DetectedMods": [],
+  "MusicTrackId": "CloudCountry",
+  "HostAppearance": {
+    "DisplayName": "MayorLewis",
+    "IsMale": true,
+    "SkinIndex": 0,
+    "HairIndex": 18,
+    "AccessoryIndex": 0,
+    "HairColorHex": "#B6A89E",
+    "EyeColorHex": "#4A6E4E",
+    "PantsColorHex": "#3A5A40",
+    "ShirtColorHex": "#C8A464",
+    "ShirtItemId": "(S)1000",
+    "PantsItemId": "(P)0",
+    "HatItemId": "(H)28",
+    "BootsItemId": "(B)504",
+    "PersonalityArchetype": "BrightSocial",
+    "FollowGreetingLine": "What a joy to see you! Come walk with me and I will show you my favorite spots.",
+    "TourNiceLines": [
+      "Welcome to Sunrise Postcard Farm! Take all the time you like.",
+      "Step inside the farmhouse — there is fresh coffee and books on the oak table!",
+      "I love coming out to the lantern boulevard when the spring breeze blows."
+    ],
+    "StartFollowingByDefault": true
+  }
+}

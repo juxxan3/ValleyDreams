@@ -1,0 +1,879 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Xna.Framework;
+using StardewModdingAPI;
+using StardewValley;
+using StardewValley.Buildings;
+using StardewValley.Locations;
+using StardewValley.Objects;
+using StardewValley.TerrainFeatures;
+using ValleyDreams.Config;
+using ValleyDreams.Models;
+using ValleyDreams.UI;
+
+namespace ValleyDreams.Services
+{
+    public sealed class DreamExportResult
+    {
+        public bool Success { get; init; }
+
+        public string DreamCode { get; init; } = string.Empty;
+
+        public string EditToken { get; init; } = string.Empty;
+
+        public string OutputFolder { get; init; } = string.Empty;
+
+        public string RelativeFolder { get; init; } = string.Empty;
+
+        public string ZipFilePath { get; init; } = string.Empty;
+
+        public string PostcardPngPath { get; init; } = string.Empty;
+
+        public bool IncludesScreenshot { get; init; }
+
+        public string? ErrorMessage { get; init; }
+    }
+
+    public sealed class LiveFarmPreviewStats
+    {
+        public string FarmName { get; init; } = "My Farm";
+        public string Season { get; init; } = "spring";
+        public string FarmTypeId { get; init; } = "0";
+        public int BuildingsCount { get; init; }
+        public int CropsCount { get; init; }
+        public int TreesCount { get; init; }
+        public int FurnitureCount { get; init; }
+    }
+
+    public sealed class DreamFarmExporter
+    {
+        private static readonly JsonSerializerOptions WriteJsonOptions = new()
+        {
+            WriteIndented = true
+        };
+
+        private readonly IModHelper _helper;
+        private readonly IMonitor _monitor;
+        private readonly Func<DreamConfig> _getConfig;
+        private readonly FreeDecorService _freeDecor;
+        private readonly DreamCatalogService _catalog;
+        private readonly Action? _onExportCompleted;
+
+        public string ExportsRootDirectory => Path.Combine(_helper.DirectoryPath, "Exports");
+
+        public DreamFarmExporter(
+            IModHelper helper,
+            IMonitor monitor,
+            Func<DreamConfig> getConfig,
+            FreeDecorService freeDecor,
+            DreamCatalogService catalog,
+            Action? onExportCompleted = null)
+        {
+            _helper = helper;
+            _monitor = monitor;
+            _getConfig = getConfig;
+            _freeDecor = freeDecor;
+            _catalog = catalog;
+            _onExportCompleted = onExportCompleted;
+        }
+
+        public LiveFarmPreviewStats GetLiveFarmPreviewStats()
+        {
+            if (!Context.IsWorldReady || Game1.getFarm() is not Farm farm)
+                return new LiveFarmPreviewStats();
+
+            int buildings = 0;
+            foreach (Building b in farm.buildings)
+            {
+                if (b != null && b.daysOfConstructionLeft.Value <= 0)
+                    buildings++;
+            }
+
+            int crops = 0;
+            int trees = 0;
+            foreach (KeyValuePair<Vector2, TerrainFeature> pair in farm.terrainFeatures.Pairs)
+            {
+                if (pair.Value is HoeDirt dirt && dirt.crop != null)
+                    crops++;
+                else if (pair.Value is Tree || pair.Value is FruitTree)
+                    trees++;
+            }
+
+            return new LiveFarmPreviewStats
+            {
+                FarmName = string.IsNullOrWhiteSpace(Game1.player?.farmName?.Value)
+                    ? "My Farm"
+                    : Game1.player.farmName.Value.Trim(),
+                Season = string.IsNullOrWhiteSpace(Game1.currentSeason) ? "spring" : Game1.currentSeason,
+                FarmTypeId = Game1.GetFarmTypeID(),
+                BuildingsCount = buildings,
+                CropsCount = crops,
+                TreesCount = trees,
+                FurnitureCount = farm.furniture?.Count ?? 0
+            };
+        }
+
+        public DreamExportResult ExportCurrentFarm(
+            string? customMessage = null,
+            string? customAuthor = null,
+            string? dreamCode = null,
+            string? cardThemeId = null,
+            string? cardStampId = null,
+            List<string>? cardTags = null,
+            string? musicTrackId = null,
+            string? hostArchetype = null,
+            string? hostTourLine = null,
+            bool suppressHudToast = false)
+        {
+            if (!Context.IsWorldReady || Game1.getFarm() is not Farm farm)
+            {
+                string notReady = _helper.Translation.Get("export.not_ready");
+                _monitor.Log(notReady, LogLevel.Warn);
+                if (Context.IsWorldReady && !suppressHudToast)
+                    Game1.addHUDMessage(new HUDMessage(notReady, HUDMessage.error_type));
+
+                return new DreamExportResult { Success = false, ErrorMessage = notReady };
+            }
+
+            try
+            {
+                string farmName = string.IsNullOrWhiteSpace(Game1.player?.farmName?.Value)
+                    ? "My Farm"
+                    : Game1.player.farmName.Value.Trim();
+
+                string authorName = !string.IsNullOrWhiteSpace(customAuthor)
+                    ? customAuthor.Trim()
+                    : (string.IsNullOrWhiteSpace(Game1.player?.Name) ? "Farmer" : Game1.player.Name.Trim());
+
+                string welcomeMessage = string.IsNullOrWhiteSpace(customMessage)
+                    ? _helper.Translation.Get("hostsign.default_message").ToString()
+                    : customMessage.Trim();
+
+                if (welcomeMessage.Length > DreamCardProfile.MaxWelcomeLength)
+                    welcomeMessage = welcomeMessage.Substring(0, DreamCardProfile.MaxWelcomeLength);
+
+                string safeSlug = BuildSafeSlug(farmName);
+                string resolvedCode;
+                if (_catalog.HasActiveBoundDreamForCurrentSave(out string boundSaveCode))
+                {
+                    // Strict 1-farm-per-save: always update the bound code for this save file
+                    resolvedCode = boundSaveCode;
+                }
+                else
+                {
+                    string candidate = DreamCardProfile.LooksLikeDreamCode(dreamCode)
+                        ? DreamCardProfile.NormalizeDreamCode(dreamCode)
+                        : _catalog.EnsureMyDreamCode();
+                    resolvedCode = _catalog.BindDreamCodeToCurrentSave(candidate);
+                }
+
+                string exportsRoot = ExportsRootDirectory;
+                Directory.CreateDirectory(exportsRoot);
+
+                // Anti-saturation: replace previous local export folder & .zip for this exact DreamCode
+                CleanupPreviousExportsForDreamCode(exportsRoot, resolvedCode);
+
+                string codeSuffix = resolvedCode.Replace("-", "_", StringComparison.Ordinal).ToLowerInvariant();
+                string folderName = $"{safeSlug}_{codeSuffix}";
+                string outputFolder = Path.Combine(exportsRoot, folderName);
+                string zipFileName = $"{folderName}.zip";
+                string zipPath = Path.Combine(exportsRoot, zipFileName);
+                string postcardPath = Path.Combine(outputFolder, $"Postcard_{resolvedCode}.png");
+                Directory.CreateDirectory(outputFolder);
+
+                string farmTypeId = Game1.GetFarmTypeID();
+                string mapPath = !string.IsNullOrWhiteSpace(farm.mapPath?.Value)
+                    ? farm.mapPath.Value
+                    : ResolveFallbackMapPath(farmTypeId);
+
+                Point houseEntry = farm.GetMainFarmHouseEntry();
+                var snapshot = new DreamFarmSnapshot
+                {
+                    SchemaVersion = "1.0",
+                    Id = folderName,
+                    DreamCode = resolvedCode,
+                    CardThemeId = DreamCardProfile.NormalizeThemeId(cardThemeId),
+                    CardStampId = DreamCardProfile.NormalizeStampId(cardStampId),
+                    CardTags = DreamCardProfile.NormalizeTags(cardTags),
+                    FarmName = farmName,
+                    AuthorName = authorName,
+                    WelcomeMessage = welcomeMessage,
+                    Season = string.IsNullOrWhiteSpace(Game1.currentSeason) ? "spring" : Game1.currentSeason,
+                    FarmTypeId = farmTypeId,
+                    MapPath = mapPath,
+                    ExportedAtUtc = DateTime.UtcNow.ToString("O"),
+                    HostSign = new DreamHostSign
+                    {
+                        TileX = houseEntry.X + 3,
+                        TileY = houseEntry.Y + 2,
+                        AuthorDisplay = authorName,
+                        Message = welcomeMessage
+                    },
+                    FreeDecor = _freeDecor.GetPlacementsForLocationKey("Farm"),
+                    MusicTrackId = DreamMusicCatalog.NormalizeTrackId(musicTrackId),
+                    HostAppearance = CapturePlayerHostAppearance(authorName, welcomeMessage, hostArchetype, hostTourLine)
+                };
+
+                ReadBuildings(farm, snapshot.Buildings);
+                ReadObjects(farm, snapshot.Objects);
+                ReadTerrainFeatures(farm, snapshot);
+                ReadFurniture(farm, snapshot.Furniture);
+
+                // Export FarmHouse & Shed/Big Shed interiors
+                snapshot.HouseInterior = ReadFarmHouseInterior();
+                ReadShedInteriors(farm, snapshot.ShedInteriors);
+
+                // Automatic detection of external mods used in farm + interiors
+                snapshot.DetectedMods = DetectExternalMods(snapshot);
+
+                string dreamJsonPath = Path.Combine(outputFolder, "dream.json");
+                string serialized = JsonSerializer.Serialize(snapshot, WriteJsonOptions);
+                File.WriteAllText(dreamJsonPath, serialized, new UTF8Encoding(false));
+
+                string relativeFolder = Path.Combine("Exports", folderName);
+                bool isOnFarm = Game1.currentLocation is Farm;
+                bool screenshotRequested = false;
+
+                if (isOnFarm && Game1.game1 != null)
+                {
+                    screenshotRequested = TryCaptureFarmPreview(folderName, outputFolder, zipPath, snapshot, postcardPath);
+                }
+
+                string previewPath = Path.Combine(outputFolder, "preview.png");
+                DreamCardRenderer.ExportPostcardPng(File.Exists(previewPath) ? previewPath : null, snapshot, postcardPath, _monitor);
+
+                TryCreateZipPackage(outputFolder, zipPath);
+                OwnedDreamRecord ownedRecord = _catalog.RegisterOrUpdateOwnedDream(
+                    resolvedCode,
+                    farmName,
+                    authorName,
+                    folderName,
+                    zipFileName);
+                _onExportCompleted?.Invoke();
+
+                if (!suppressHudToast)
+                {
+                    string hotkeyText = _getConfig().ExportHotkey.ToString();
+                    string hudText = screenshotRequested
+                        ? _helper.Translation.Get("export.success_with_photo", new { folder = relativeFolder }).ToString()
+                        : _helper.Translation.Get("export.success_no_photo", new { folder = relativeFolder, hotkey = hotkeyText }).ToString();
+
+                    Game1.addHUDMessage(new HUDMessage(hudText, HUDMessage.achievement_type));
+                }
+
+                _monitor.Log($"[ValleyDreams] Exported '{farmName}' ({resolvedCode}) with house={(snapshot.HouseInterior != null ? "yes" : "no")}, sheds={snapshot.ShedInteriors.Count}, freeDecor={snapshot.FreeDecor.Count}, detectedMods={snapshot.DetectedMods.Count}.", LogLevel.Info);
+
+                return new DreamExportResult
+                {
+                    Success = true,
+                    DreamCode = resolvedCode,
+                    EditToken = ownedRecord.EditToken,
+                    OutputFolder = outputFolder,
+                    RelativeFolder = relativeFolder,
+                    ZipFilePath = zipPath,
+                    PostcardPngPath = postcardPath,
+                    IncludesScreenshot = screenshotRequested
+                };
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Farm export failed: {ex}", LogLevel.Error);
+                string failed = _helper.Translation.Get("export.failed");
+                if (!suppressHudToast)
+                    Game1.addHUDMessage(new HUDMessage(failed, HUDMessage.error_type));
+                return new DreamExportResult { Success = false, ErrorMessage = ex.Message };
+            }
+        }
+
+        private void CleanupPreviousExportsForDreamCode(string exportsRoot, string dreamCode)
+        {
+            if (string.IsNullOrWhiteSpace(dreamCode) || !Directory.Exists(exportsRoot))
+                return;
+
+            // Remove tracked previous folder & zip for this code if present
+            OwnedDreamRecord? prev = _catalog.FindOwnedRecord(dreamCode);
+            if (prev != null)
+            {
+                if (!string.IsNullOrWhiteSpace(prev.ExportFolderName))
+                    TryDeleteDirectoryInsideExports(exportsRoot, Path.Combine(exportsRoot, prev.ExportFolderName));
+                if (!string.IsNullOrWhiteSpace(prev.ZipFileName))
+                    TryDeleteFileInsideExports(exportsRoot, Path.Combine(exportsRoot, prev.ZipFileName));
+            }
+
+            // Also scan Exports/* for any legacy timestamped exports sharing this same DreamCode
+            try
+            {
+                foreach (string dir in Directory.GetDirectories(exportsRoot))
+                {
+                    string jsonPath = Path.Combine(dir, "dream.json");
+                    if (!File.Exists(jsonPath))
+                        continue;
+
+                    try
+                    {
+                        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+                        if (doc.RootElement.TryGetProperty("DreamCode", out JsonElement codeEl) &&
+                            codeEl.ValueKind == JsonValueKind.String &&
+                            string.Equals(DreamCardProfile.NormalizeDreamCode(codeEl.GetString()), dreamCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string dirName = Path.GetFileName(dir);
+                            TryDeleteDirectoryInsideExports(exportsRoot, dir);
+                            TryDeleteFileInsideExports(exportsRoot, Path.Combine(exportsRoot, dirName + ".zip"));
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore malformed folder
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Minor error cleaning previous exports for {dreamCode}: {ex.Message}", LogLevel.Trace);
+            }
+        }
+
+        private void TryDeleteDirectoryInsideExports(string exportsRoot, string candidateDir)
+        {
+            try
+            {
+                if (!DreamDeletionService.IsStrictlyInsideExports(exportsRoot, candidateDir))
+                    return;
+
+                if (Directory.Exists(candidateDir))
+                    Directory.Delete(candidateDir, recursive: true);
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not replace old export folder '{candidateDir}': {ex.Message}", LogLevel.Trace);
+            }
+        }
+
+        private void TryDeleteFileInsideExports(string exportsRoot, string candidateFile)
+        {
+            try
+            {
+                if (!DreamDeletionService.IsStrictlyInsideExports(exportsRoot, candidateFile))
+                    return;
+
+                if (File.Exists(candidateFile))
+                    File.Delete(candidateFile);
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not replace old export zip '{candidateFile}': {ex.Message}", LogLevel.Trace);
+            }
+        }
+
+        private static DreamHostAppearance CapturePlayerHostAppearance(
+            string authorName,
+            string welcomeMessage,
+            string? hostArchetype,
+            string? hostTourLine)
+        {
+            Farmer p = Game1.player;
+            var niceLines = new List<string>();
+            if (!string.IsNullOrWhiteSpace(hostTourLine))
+                niceLines.Add(hostTourLine.Trim());
+
+            return new DreamHostAppearance
+            {
+                DisplayName = authorName,
+                IsMale = p.IsMale,
+                SkinIndex = p.skin.Value,
+                HairIndex = p.hair.Value,
+                AccessoryIndex = p.accessory.Value,
+                HairColorHex = DreamHostAppearance.ColorToHex(p.hairstyleColor.Value),
+                EyeColorHex = DreamHostAppearance.ColorToHex(p.newEyeColor.Value),
+                PantsColorHex = DreamHostAppearance.ColorToHex(p.GetPantsColor()),
+                ShirtColorHex = DreamHostAppearance.ColorToHex(p.GetShirtColor()),
+                ShirtItemId = p.shirtItem?.Value?.QualifiedItemId,
+                PantsItemId = p.pantsItem?.Value?.QualifiedItemId,
+                HatItemId = p.hat?.Value?.QualifiedItemId,
+                BootsItemId = p.boots?.Value?.QualifiedItemId,
+                PersonalityArchetype = DreamHostAppearance.NormalizeArchetype(hostArchetype),
+                FollowGreetingLine = welcomeMessage,
+                TourNiceLines = niceLines,
+                StartFollowingByDefault = true
+            };
+        }
+
+        private DreamInteriorSnapshot? ReadFarmHouseInterior()
+        {
+            try
+            {
+                FarmHouse? home = Utility.getHomeOfFarmer(Game1.player);
+                if (home == null)
+                    return null;
+
+                int upgrade = Math.Clamp(home.upgradeLevel, 0, 3);
+                string mapPath = upgrade switch
+                {
+                    0 => "Maps\\FarmHouse",
+                    1 => "Maps\\FarmHouse1",
+                    _ => "Maps\\FarmHouse2"
+                };
+
+                Point frontDoor = home.getFrontDoorSpot();
+                var snap = new DreamInteriorSnapshot
+                {
+                    InteriorKey = "FarmHouse",
+                    MapPath = !string.IsNullOrWhiteSpace(home.mapPath?.Value) ? home.mapPath.Value : mapPath,
+                    UpgradeLevel = upgrade,
+                    SourceBuildingTileX = frontDoor.X,
+                    SourceBuildingTileY = frontDoor.Y,
+                    FreeDecor = _freeDecor.GetPlacementsForLocationKey("FarmHouse")
+                };
+
+                CopyDecoratableContents(home, snap);
+                return snap;
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not export FarmHouse interior: {ex.Message}", LogLevel.Warn);
+                return null;
+            }
+        }
+
+        private void ReadShedInteriors(Farm farm, List<DreamInteriorSnapshot> target)
+        {
+            int idx = 0;
+            foreach (Building b in farm.buildings)
+            {
+                if (b == null || b.daysOfConstructionLeft.Value > 0)
+                    continue;
+
+                if (!FreeDecorService.IsShedBuilding(b) || b.indoors?.Value is not DecoratableLocation shedLoc)
+                    continue;
+
+                try
+                {
+                    string bType = b.buildingType.Value ?? "Shed";
+                    bool isBig = bType.Contains("Big", StringComparison.OrdinalIgnoreCase);
+                    string fallbackMap = isBig ? "Maps\\Shed2" : "Maps\\Shed";
+                    string decorKey = $"Shed_{b.tileX.Value}_{b.tileY.Value}";
+
+                    var snap = new DreamInteriorSnapshot
+                    {
+                        InteriorKey = $"Shed_{idx}",
+                        MapPath = !string.IsNullOrWhiteSpace(shedLoc.mapPath?.Value) ? shedLoc.mapPath.Value : fallbackMap,
+                        UpgradeLevel = isBig ? 1 : 0,
+                        SourceBuildingTileX = b.tileX.Value,
+                        SourceBuildingTileY = b.tileY.Value,
+                        FreeDecor = _freeDecor.GetPlacementsForLocationKey(decorKey)
+                    };
+
+                    CopyDecoratableContents(shedLoc, snap);
+                    target.Add(snap);
+                    idx++;
+                }
+                catch (Exception ex)
+                {
+                    _monitor.Log($"[ValleyDreams] Could not export Shed interior at ({b.tileX.Value},{b.tileY.Value}): {ex.Message}", LogLevel.Warn);
+                }
+            }
+        }
+
+        private static void CopyDecoratableContents(DecoratableLocation loc, DreamInteriorSnapshot snap)
+        {
+            foreach (KeyValuePair<string, string> wp in loc.appliedWallpaper.Pairs)
+            {
+                if (!string.IsNullOrWhiteSpace(wp.Key) && !string.IsNullOrWhiteSpace(wp.Value))
+                    snap.Wallpapers[wp.Key] = wp.Value;
+            }
+
+            foreach (KeyValuePair<string, string> fl in loc.appliedFloor.Pairs)
+            {
+                if (!string.IsNullOrWhiteSpace(fl.Key) && !string.IsNullOrWhiteSpace(fl.Value))
+                    snap.Floors[fl.Key] = fl.Value;
+            }
+
+            ReadFurniture(loc, snap.Furniture);
+            ReadObjects(loc, snap.Objects);
+        }
+
+        private List<string> DetectExternalMods(DreamFarmSnapshot snap)
+        {
+            var modLookup = new List<(string UniqueId, string FriendlyName)>();
+            foreach (IModInfo mod in _helper.ModRegistry.GetAll())
+            {
+                string uid = mod.Manifest.UniqueID;
+                if (string.IsNullOrWhiteSpace(uid) ||
+                    string.Equals(uid, "Juxxan3.ValleyDreams", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string name = string.IsNullOrWhiteSpace(mod.Manifest.Name) ? uid : mod.Manifest.Name.Trim();
+                modLookup.Add((uid, name));
+            }
+
+            var detected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void InspectRawId(string? rawOrQualified)
+            {
+                if (detected.Count >= 20 || string.IsNullOrWhiteSpace(rawOrQualified))
+                    return;
+
+                string stripped = StripItemQualifier(rawOrQualified);
+                if (string.IsNullOrWhiteSpace(stripped))
+                    return;
+
+                // Match against installed SMAPI mod UniqueIDs first
+                foreach (var (uid, friendlyName) in modLookup)
+                {
+                    if (stripped.StartsWith(uid + "_", StringComparison.OrdinalIgnoreCase) ||
+                        stripped.StartsWith(uid + ".", StringComparison.OrdinalIgnoreCase) ||
+                        stripped.StartsWith(uid + "/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        detected.Add(friendlyName);
+                        return;
+                    }
+                }
+
+                // Generic Content Patcher UniqueID prefix pattern: Author.ModName_ItemId
+                int underscoreIdx = stripped.IndexOf('_');
+                if (underscoreIdx > 3)
+                {
+                    string prefix = stripped.Substring(0, underscoreIdx);
+                    if (prefix.Contains('.') && !prefix.StartsWith("StardewValley", StringComparison.OrdinalIgnoreCase))
+                        detected.Add(prefix);
+                }
+            }
+
+            foreach (DreamBuilding b in snap.Buildings)
+                InspectRawId(b.BuildingType);
+
+            foreach (DreamObject o in snap.Objects)
+                InspectRawId(o.QualifiedItemId);
+
+            foreach (DreamFurniture f in snap.Furniture)
+            {
+                InspectRawId(f.QualifiedItemId);
+                InspectRawId(f.HeldObjectQualifiedId);
+            }
+
+            foreach (FreeDecorPlacement fd in snap.FreeDecor)
+                InspectRawId(fd.QualifiedItemId);
+
+            void InspectInterior(DreamInteriorSnapshot? interior)
+            {
+                if (interior == null)
+                    return;
+
+                foreach (DreamFurniture f in interior.Furniture)
+                {
+                    InspectRawId(f.QualifiedItemId);
+                    InspectRawId(f.HeldObjectQualifiedId);
+                }
+
+                foreach (DreamObject o in interior.Objects)
+                    InspectRawId(o.QualifiedItemId);
+
+                foreach (FreeDecorPlacement fd in interior.FreeDecor)
+                    InspectRawId(fd.QualifiedItemId);
+            }
+
+            InspectInterior(snap.HouseInterior);
+            foreach (DreamInteriorSnapshot shed in snap.ShedInteriors)
+                InspectInterior(shed);
+
+            var list = new List<string>(detected);
+            list.Sort(StringComparer.OrdinalIgnoreCase);
+            return list;
+        }
+
+        private static string StripItemQualifier(string id)
+        {
+            string trimmed = id.Trim();
+            if (trimmed.StartsWith("(") && trimmed.IndexOf(')') is int closeIdx && closeIdx > 0 && closeIdx + 1 < trimmed.Length)
+                return trimmed.Substring(closeIdx + 1);
+            return trimmed;
+        }
+
+        private bool TryCaptureFarmPreview(
+            string folderName,
+            string outputFolder,
+            string zipPath,
+            DreamFarmSnapshot snapshot,
+            string postcardPath)
+        {
+            string screenshotName = $"vd_{folderName}";
+            string destPreviewPath = Path.Combine(outputFolder, "preview.png");
+            string? returnedPath = null;
+
+            try
+            {
+                returnedPath = Game1.game1.takeMapScreenshot(0.25f, screenshotName, () =>
+                {
+                    if (CopyScreenshotIfFound(returnedPath, screenshotName, destPreviewPath))
+                    {
+                        DreamCardRenderer.ExportPostcardPng(destPreviewPath, snapshot, postcardPath, _monitor);
+                        TryCreateZipPackage(outputFolder, zipPath);
+                        _onExportCompleted?.Invoke();
+                    }
+                });
+
+                if (CopyScreenshotIfFound(returnedPath, screenshotName, destPreviewPath))
+                {
+                    DreamCardRenderer.ExportPostcardPng(destPreviewPath, snapshot, postcardPath, _monitor);
+                    TryCreateZipPackage(outputFolder, zipPath);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Automatic map screenshot failed: {ex.Message}", LogLevel.Warn);
+                return false;
+            }
+        }
+
+        private bool CopyScreenshotIfFound(string? returnedPath, string screenshotName, string destPreviewPath)
+        {
+            try
+            {
+                if (File.Exists(destPreviewPath))
+                    return true;
+
+                string appDataScreenshots = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "StardewValley",
+                    "Screenshots");
+
+                var candidates = new List<string>();
+                if (!string.IsNullOrWhiteSpace(returnedPath))
+                {
+                    candidates.Add(returnedPath);
+                    if (!Path.IsPathRooted(returnedPath))
+                        candidates.Add(Path.Combine(appDataScreenshots, returnedPath));
+                }
+
+                candidates.Add(Path.Combine(appDataScreenshots, $"{screenshotName}.png"));
+
+                foreach (string candidate in candidates)
+                {
+                    if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+                    {
+                        File.Copy(candidate, destPreviewPath, overwrite: true);
+                        _monitor.Log($"[ValleyDreams] Saved preview screenshot to: {destPreviewPath}", LogLevel.Info);
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not copy preview.png: {ex.Message}", LogLevel.Warn);
+            }
+
+            return false;
+        }
+
+        private void TryCreateZipPackage(string sourceFolder, string zipPath)
+        {
+            try
+            {
+                if (File.Exists(zipPath))
+                    File.Delete(zipPath);
+
+                ZipFile.CreateFromDirectory(sourceFolder, zipPath, CompressionLevel.Optimal, includeBaseDirectory: true);
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not package ZIP '{zipPath}': {ex.Message}", LogLevel.Warn);
+            }
+        }
+
+        private static void ReadBuildings(Farm farm, List<DreamBuilding> target)
+        {
+            foreach (Building building in farm.buildings)
+            {
+                if (building == null || building.daysOfConstructionLeft.Value > 0)
+                    continue;
+
+                string buildingType = building.buildingType.Value;
+                if (string.IsNullOrWhiteSpace(buildingType))
+                    continue;
+
+                BuildingPaintColor? paint = building.netBuildingPaintColor?.Value;
+                var dto = new DreamBuilding
+                {
+                    BuildingType = buildingType,
+                    TileX = building.tileX.Value,
+                    TileY = building.tileY.Value,
+                    SkinId = string.IsNullOrWhiteSpace(building.skinId?.Value) ? null : building.skinId.Value,
+                    PaintBuildingColor = paint != null && !paint.Color1Default.Value
+                        ? new DreamPaintChannel
+                        {
+                            Hue = paint.Color1Hue.Value,
+                            Saturation = paint.Color1Saturation.Value,
+                            Lightness = paint.Color1Lightness.Value
+                        }
+                        : null,
+                    PaintRoofColor = paint != null && !paint.Color2Default.Value
+                        ? new DreamPaintChannel
+                        {
+                            Hue = paint.Color2Hue.Value,
+                            Saturation = paint.Color2Saturation.Value,
+                            Lightness = paint.Color2Lightness.Value
+                        }
+                        : null,
+                    PaintTrimColor = paint != null && !paint.Color3Default.Value
+                        ? new DreamPaintChannel
+                        {
+                            Hue = paint.Color3Hue.Value,
+                            Saturation = paint.Color3Saturation.Value,
+                            Lightness = paint.Color3Lightness.Value
+                        }
+                        : null
+                };
+
+                target.Add(dto);
+            }
+        }
+
+        private static void ReadObjects(GameLocation loc, List<DreamObject> target)
+        {
+            foreach (KeyValuePair<Vector2, StardewValley.Object> pair in loc.objects.Pairs)
+            {
+                StardewValley.Object? obj = pair.Value;
+                if (obj == null || string.IsNullOrWhiteSpace(obj.QualifiedItemId))
+                    continue;
+
+                target.Add(new DreamObject
+                {
+                    QualifiedItemId = obj.QualifiedItemId,
+                    TileX = (int)pair.Key.X,
+                    TileY = (int)pair.Key.Y,
+                    Flipped = obj.Flipped,
+                    IsBigCraftable = obj.bigCraftable.Value
+                });
+            }
+        }
+
+        private static void ReadTerrainFeatures(Farm farm, DreamFarmSnapshot snapshot)
+        {
+            foreach (KeyValuePair<Vector2, TerrainFeature> pair in farm.terrainFeatures.Pairs)
+            {
+                int tx = (int)pair.Key.X;
+                int ty = (int)pair.Key.Y;
+
+                switch (pair.Value)
+                {
+                    case Flooring flooring:
+                        snapshot.Flooring.Add(new DreamFlooring
+                        {
+                            TileX = tx,
+                            TileY = ty,
+                            WhichFloor = flooring.whichFloor.Value ?? "0"
+                        });
+                        break;
+
+                    case Tree tree:
+                        snapshot.Trees.Add(new DreamTree
+                        {
+                            TileX = tx,
+                            TileY = ty,
+                            TreeType = tree.treeType.Value ?? "1",
+                            GrowthStage = tree.growthStage.Value,
+                            Stump = tree.stump.Value
+                        });
+                        break;
+
+                    case FruitTree fruitTree:
+                        snapshot.FruitTrees.Add(new DreamFruitTree
+                        {
+                            TileX = tx,
+                            TileY = ty,
+                            TreeId = fruitTree.treeId.Value ?? "628",
+                            GrowthStage = fruitTree.growthStage.Value
+                        });
+                        break;
+
+                    case HoeDirt dirt when dirt.crop != null:
+                        string seedId = dirt.crop.netSeedIndex.Value ?? string.Empty;
+                        if (!string.IsNullOrWhiteSpace(seedId))
+                        {
+                            snapshot.Crops.Add(new DreamCrop
+                            {
+                                TileX = tx,
+                                TileY = ty,
+                                SeedId = seedId,
+                                CurrentPhase = dirt.crop.currentPhase.Value,
+                                FullyGrown = dirt.crop.fullyGrown.Value,
+                                Watered = dirt.state.Value == HoeDirt.watered
+                            });
+                        }
+                        break;
+
+                    case Grass grass:
+                        snapshot.Grass.Add(new DreamGrass
+                        {
+                            TileX = tx,
+                            TileY = ty,
+                            GrassType = grass.grassType.Value,
+                            NumberOfWeeds = grass.numberOfWeeds.Value
+                        });
+                        break;
+                }
+            }
+        }
+
+        private static void ReadFurniture(GameLocation loc, List<DreamFurniture> target)
+        {
+            foreach (Furniture furn in loc.furniture)
+            {
+                if (furn == null || string.IsNullOrWhiteSpace(furn.QualifiedItemId))
+                    continue;
+
+                string? heldId = furn.heldObject?.Value?.QualifiedItemId;
+                target.Add(new DreamFurniture
+                {
+                    QualifiedItemId = furn.QualifiedItemId,
+                    TileX = (int)furn.TileLocation.X,
+                    TileY = (int)furn.TileLocation.Y,
+                    CurrentRotation = furn.currentRotation.Value,
+                    HeldObjectQualifiedId = string.IsNullOrWhiteSpace(heldId) ? null : heldId
+                });
+            }
+        }
+
+        private static string BuildSafeSlug(string farmName)
+        {
+            var sb = new StringBuilder();
+            foreach (char ch in farmName.ToLowerInvariant())
+            {
+                if (char.IsLetterOrDigit(ch))
+                    sb.Append(ch);
+                else if (ch == ' ' || ch == '-' || ch == '_')
+                {
+                    if (sb.Length > 0 && sb[sb.Length - 1] != '_')
+                        sb.Append('_');
+                }
+            }
+
+            string slug = sb.ToString().Trim('_');
+            if (string.IsNullOrWhiteSpace(slug))
+                slug = "dream_farm";
+
+            return slug.Length > 32 ? slug.Substring(0, 32) : slug;
+        }
+
+        private static string ResolveFallbackMapPath(string farmTypeId)
+        {
+            return farmTypeId switch
+            {
+                "1" => "Maps\\Farm_Fishing",
+                "2" => "Maps\\Farm_Foraging",
+                "3" => "Maps\\Farm_Mining",
+                "4" => "Maps\\Farm_Combat",
+                "5" => "Maps\\Farm_FourCorners",
+                "6" => "Maps\\Farm_Beach",
+                "MeadowlandsFarm" => "Maps\\Farm_Meadowlands",
+                _ => "Maps\\Farm"
+            };
+        }
+    }
+}

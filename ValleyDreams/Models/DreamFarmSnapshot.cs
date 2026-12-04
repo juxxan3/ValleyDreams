@@ -1,0 +1,208 @@
+using System.Collections.Generic;
+
+namespace ValleyDreams.Models
+{
+    public sealed class DreamFarmSnapshot
+    {
+        public string SchemaVersion { get; set; } = "1.0";
+
+        public string Id { get; set; } = string.Empty;
+
+        public string DreamCode { get; set; } = string.Empty;
+
+        public string CardThemeId { get; set; } = "parchment";
+
+        public string CardStampId { get; set; } = "star";
+
+        public List<string> CardTags { get; set; } = new();
+
+        public string FarmName { get; set; } = string.Empty;
+
+        public string AuthorName { get; set; } = string.Empty;
+
+        public string WelcomeMessage { get; set; } = string.Empty;
+
+        public string Season { get; set; } = "spring";
+
+        public string FarmTypeId { get; set; } = "0";
+
+        public string MapPath { get; set; } = "Maps\\Farm";
+
+        public string ExportedAtUtc { get; set; } = string.Empty;
+
+        public List<DreamBuilding> Buildings { get; set; } = new();
+
+        public List<DreamObject> Objects { get; set; } = new();
+
+        public List<DreamFlooring> Flooring { get; set; } = new();
+
+        public List<DreamTree> Trees { get; set; } = new();
+
+        public List<DreamFruitTree> FruitTrees { get; set; } = new();
+
+        public List<DreamCrop> Crops { get; set; } = new();
+
+        public List<DreamFurniture> Furniture { get; set; } = new();
+
+        public List<DreamGrass> Grass { get; set; } = new();
+
+        public DreamHostSign? HostSign { get; set; }
+
+        public DreamInteriorSnapshot? HouseInterior { get; set; }
+
+        public List<DreamInteriorSnapshot> ShedInteriors { get; set; } = new();
+
+        public List<FreeDecorPlacement> FreeDecor { get; set; } = new();
+
+        public List<string> DetectedMods { get; set; } = new();
+
+        public string MusicTrackId { get; set; } = "auto";
+
+        public DreamHostAppearance? HostAppearance { get; set; }
+    }
+
+    public sealed class DreamInteriorSnapshot
+    {
+        public string InteriorKey { get; set; } = "FarmHouse";
+
+        public string MapPath { get; set; } = "Maps\\FarmHouse";
+
+        public int UpgradeLevel { get; set; }
+
+        public int SourceBuildingTileX { get; set; }
+
+        public int SourceBuildingTileY { get; set; }
+
+        public Dictionary<string, string> Wallpapers { get; set; } = new();
+
+        public Dictionary<string, string> Floors { get; set; } = new();
+
+        public List<DreamFurniture> Furniture { get; set; } = new();
+
+        public List<DreamObject> Objects { get; set; } = new();
+
+        public List<FreeDecorPlacement> FreeDecor { get; set; } = new();
+    }
+
+    public sealed class DreamPaintChannel
+    {
+        public int Hue { get; set; }
+
+        public int Saturation { get; set; }
+
+        public int Lightness { get; set; }
+    }
+
+    public sealed class DreamBuilding
+    {
+        public string BuildingType { get; set; } = string.Empty;
+
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public string? SkinId { get; set; }
+
+        public DreamPaintChannel? PaintBuildingColor { get; set; }
+
+        public DreamPaintChannel? PaintRoofColor { get; set; }
+
+        public DreamPaintChannel? PaintTrimColor { get; set; }
+    }
+
+    public sealed class DreamObject
+    {
+        public string QualifiedItemId { get; set; } = string.Empty;
+
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public bool Flipped { get; set; }
+
+        public bool IsBigCraftable { get; set; }
+    }
+
+    public sealed class DreamFlooring
+    {
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public string WhichFloor { get; set; } = "0";
+    }
+
+    public sealed class DreamTree
+    {
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public string TreeType { get; set; } = "1";
+
+        public int GrowthStage { get; set; } = 5;
+
+        public bool Stump { get; set; }
+    }
+
+    public sealed class DreamFruitTree
+    {
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public string TreeId { get; set; } = "628";
+
+        public int GrowthStage { get; set; } = 4;
+    }
+
+    public sealed class DreamCrop
+    {
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public string SeedId { get; set; } = string.Empty;
+
+        public int CurrentPhase { get; set; }
+
+        public bool FullyGrown { get; set; }
+
+        public bool Watered { get; set; }
+    }
+
+    public sealed class DreamFurniture
+    {
+        public string QualifiedItemId { get; set; } = string.Empty;
+
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public int CurrentRotation { get; set; }
+
+        public string? HeldObjectQualifiedId { get; set; }
+    }
+
+    public sealed class DreamGrass
+    {
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public byte GrassType { get; set; } = 1;
+
+        public int NumberOfWeeds { get; set; } = 4;
+    }
+
+    public sealed class DreamHostSign
+    {
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public string AuthorDisplay { get; set; } = string.Empty;
+
+        public string Message { get; set; } = string.Empty;
+    }
+}
