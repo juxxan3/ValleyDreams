@@ -35,13 +35,27 @@ namespace ValleyDreams.Services
         public string Message { get; init; } = string.Empty;
     }
 
+    public sealed class CommunityActionResult
+    {
+        public bool Success { get; init; }
+        public bool OfflineDisabled { get; init; }
+        public bool SelfVoteBlocked { get; init; }
+        public bool WeeklyLimitReached { get; init; }
+        public string DreamCode { get; init; } = string.Empty;
+        public DreamCommunityMeta? Meta { get; init; }
+        public int? RemainingWeeklyVotes { get; init; }
+        public int? MaxWeeklyVotes { get; init; }
+        public string Message { get; init; } = string.Empty;
+    }
+
     public sealed class DreamSubmissionClient
     {
         private const int CooldownSeconds = 10;
-        private const string ClientVersionHeaderValue = "1.0.0";
+        private const string ClientVersionHeaderValue = "1.1.0";
         private const int MaxPreviewRawBytes = 375_000;
         private const int MaxPreviewBase64Chars = 500_000;
         private const int MaxDownloadResponseBytes = 1_048_576;
+        private const ulong ScreenshotWaitTimeoutTicks = 450;
         private const string PngBase64Signature = "iVBORw0KGgo";
 
         private static readonly HttpClient SharedHttp = new()
@@ -61,6 +75,7 @@ namespace ValleyDreams.Services
         private readonly Func<DreamConfig> _getConfig;
         private readonly DreamCatalogService _catalog;
         private readonly DreamFarmExporter _exporter;
+        private Func<string?>? _getActiveTourDreamCode;
 
         private readonly object _stateLock = new();
         private readonly ConcurrentQueue<(string Message, int HudType)> _pendingToasts = new();
@@ -85,6 +100,7 @@ namespace ValleyDreams.Services
             public string EditToken { get; init; } = string.Empty;
             public string ZipDisplay { get; init; } = string.Empty;
             public bool ExpectPreview { get; init; }
+            public ScreenshotCaptureState? ScreenshotState { get; init; }
             public ulong StartTick { get; init; }
         }
 
@@ -148,6 +164,11 @@ namespace ValleyDreams.Services
             }
         }
 
+        public void SetActiveTourCodeProvider(Func<string?> provider)
+        {
+            _getActiveTourDreamCode = provider;
+        }
+
         public bool HasReportedInSession(string? dreamCode)
         {
             if (string.IsNullOrWhiteSpace(dreamCode))
@@ -173,17 +194,21 @@ namespace ValleyDreams.Services
                 }
             }
 
-            // Wait non-blockingly for async screenshot capture before compressing PNG on main thread & posting
+            // Wait non-blockingly up to ~6 seconds for async screenshot capture before compressing PNG on main thread & posting
             if (_pendingUploadWait != null)
             {
                 PendingUploadWait pending = _pendingUploadWait;
                 string previewPath = Path.Combine(pending.OutputFolder, "preview.png");
-                bool ready = !pending.ExpectPreview ||
-                             File.Exists(previewPath) ||
-                             ModEntry.CurrentTick - pending.StartTick >= 90;
+                bool captureDone = pending.ScreenshotState?.Completed == true;
+                bool fileReady = TryVerifyReadablePng(previewPath);
+                bool timedOut = ModEntry.CurrentTick - pending.StartTick >= ScreenshotWaitTimeoutTicks;
+                bool ready = !pending.ExpectPreview || fileReady || captureDone || timedOut;
 
                 if (ready)
                 {
+                    if (timedOut && !fileReady)
+                        _monitor.Log($"[ValleyDreams] Screenshot wait timed out after {ScreenshotWaitTimeoutTicks} ticks for {pending.DreamCode}; proceeding with upload.", LogLevel.Warn);
+
                     _pendingUploadWait = null;
                     DispatchPreparedUploadOnMainThread(pending);
                 }
@@ -300,11 +325,16 @@ namespace ValleyDreams.Services
                 EditToken = editToken,
                 ZipDisplay = zipDisplay,
                 ExpectPreview = exportResult.IncludesScreenshot,
+                ScreenshotState = exportResult.ScreenshotState,
                 StartTick = ModEntry.CurrentTick
             };
 
             string previewPath = Path.Combine(pending.OutputFolder, "preview.png");
-            if (!pending.ExpectPreview || File.Exists(previewPath))
+            bool immediateReady = !pending.ExpectPreview ||
+                                  TryVerifyReadablePng(previewPath) ||
+                                  (pending.ScreenshotState?.Completed == true);
+
+            if (immediateReady)
             {
                 DispatchPreparedUploadOnMainThread(pending);
             }
@@ -366,7 +396,7 @@ namespace ValleyDreams.Services
                 }
 
                 // Downscale cleanly on the main thread via MonoGame Texture2D to stay well under Worker 550 KB PNG limit
-                int[] targetWidths = { 480, 320 };
+                int[] targetWidths = { 480, 360, 280, 220 };
                 foreach (int maxWidth in targetWidths)
                 {
                     byte[]? resizedBytes = ResizePngBytesOnMainThread(rawBytes, maxWidth);
@@ -585,9 +615,13 @@ namespace ValleyDreams.Services
                     req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
-                    if (resp.StatusCode == HttpStatusCode.NotFound)
+                    if (resp.StatusCode == HttpStatusCode.NotFound || resp.StatusCode == HttpStatusCode.Forbidden)
                     {
                         string notFoundMsg = _helper.Translation.Get("cloud.not_found", new { code = normCode });
+                        _pendingMainThreadActions.Enqueue(() =>
+                        {
+                            _catalog.RemoveCachedCloudDream(normCode, _getActiveTourDreamCode?.Invoke());
+                        });
                         CompleteFetchOnMainThread(
                             new CloudFetchResult { Success = false, NotFound = true, DreamCode = normCode, Message = notFoundMsg },
                             onCompletedOnMainThread);
@@ -616,7 +650,14 @@ namespace ValleyDreams.Services
                     }
 
                     string jsonText = Encoding.UTF8.GetString(bodyBytes);
-                    if (!TryParseCloudDreamResponse(jsonText, normCode, out DreamFarmSnapshot? snapshot, out byte[]? pngBytes) || snapshot == null)
+                    if (!TryParseCloudDreamResponse(
+                            jsonText,
+                            normCode,
+                            out DreamFarmSnapshot? snapshot,
+                            out byte[]? pngBytes,
+                            out DreamCommunityMeta? communityMeta,
+                            out int? remVotes,
+                            out int? maxVotes) || snapshot == null)
                     {
                         string failMsg = _helper.Translation.Get("cloud.fetch_failed", new { code = normCode });
                         CompleteFetchOnMainThread(
@@ -633,7 +674,10 @@ namespace ValleyDreams.Services
                             _fetchingDreamCode = string.Empty;
                         }
 
-                        DreamCatalogEntry? entry = _catalog.UpsertCloudDream(snapshot, pngBytes, maxCacheEntries);
+                        if (remVotes.HasValue || maxVotes.HasValue)
+                            _catalog.UpdateWeeklyCompetitionState(null, remVotes, maxVotes);
+
+                        DreamCatalogEntry? entry = _catalog.UpsertCloudDream(snapshot, pngBytes, maxCacheEntries, communityMeta);
                         if (entry == null)
                         {
                             string errMsg = _helper.Translation.Get("cloud.fetch_failed", new { code = normCode });
@@ -756,23 +800,30 @@ namespace ValleyDreams.Services
                     }
 
                     string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    List<CloudCatalogStub> stubs = ParseCatalogResponse(body);
+                    ParsedCloudCatalog parsed = ParseCatalogResponse(body);
 
                     _pendingMainThreadActions.Enqueue(() =>
                     {
                         lock (_stateLock)
                             _isFetchingCatalog = false;
 
-                        int added = _catalog.MergeCloudCatalogStubs(stubs);
-                        string msg = stubs.Count == 0
-                            ? _helper.Translation.Get("album.cloud.empty").ToString()
-                            : _helper.Translation.Get("album.cloud.loaded", new { count = stubs.Count }).ToString();
+                        _catalog.UpdateWeeklyCompetitionState(
+                            parsed.WeekKey,
+                            parsed.RemainingWeeklyVotes,
+                            parsed.MaxWeeklyVotes,
+                            parsed.HallOfFame);
 
-                        _monitor.Log($"[ValleyDreams] Cloud /catalog returned {stubs.Count} approved farm(s), merged {added} remote listing(s).", LogLevel.Info);
+                        string? activeTourCode = _getActiveTourDreamCode?.Invoke();
+                        int added = _catalog.SyncCloudCatalogFromServer(parsed.Stubs, activeTourCode, out int purgedStale);
+                        string msg = parsed.Stubs.Count == 0
+                            ? _helper.Translation.Get("album.cloud.empty").ToString()
+                            : _helper.Translation.Get("album.cloud.loaded", new { count = parsed.Stubs.Count }).ToString();
+
+                        _monitor.Log($"[ValleyDreams] Cloud /catalog returned {parsed.Stubs.Count} approved farm(s), merged {added} remote listing(s), purged {purgedStale} removed cached farm(s).", LogLevel.Info);
                         onCompletedOnMainThread?.Invoke(new CloudCatalogFetchResult
                         {
                             Success = true,
-                            TotalApproved = stubs.Count,
+                            TotalApproved = parsed.Stubs.Count,
                             NewlyAddedStubs = added,
                             Message = msg
                         });
@@ -796,6 +847,261 @@ namespace ValleyDreams.Services
                     _isFetchingCatalog = false;
 
                 callback?.Invoke(result);
+            });
+        }
+
+        public void ToggleHeartAsync(string dreamCode, Action<CommunityActionResult>? onDone = null)
+        {
+            SendReactionAsync(dreamCode, actionName: "heart", kudosType: null, sendEditToken: false, onDone);
+        }
+
+        public void ToggleWeeklyVoteAsync(string dreamCode, Action<CommunityActionResult>? onDone = null)
+        {
+            SendReactionAsync(dreamCode, actionName: "vote", kudosType: null, sendEditToken: true, onDone);
+        }
+
+        public void SendKudosAsync(string dreamCode, string kudosType, Action<CommunityActionResult>? onDone = null)
+        {
+            string normalizedType = (kudosType ?? string.Empty).Trim().ToLowerInvariant();
+            if (normalizedType is not ("cozy" or "interior" or "creative" or "detail"))
+                normalizedType = "cozy";
+
+            SendReactionAsync(dreamCode, actionName: "kudos", kudosType: normalizedType, sendEditToken: false, onDone);
+        }
+
+        private void SendReactionAsync(
+            string dreamCode,
+            string actionName,
+            string? kudosType,
+            bool sendEditToken,
+            Action<CommunityActionResult>? onDone)
+        {
+            string normCode = DreamCardProfile.NormalizeDreamCode(dreamCode);
+            if (string.IsNullOrWhiteSpace(normCode))
+            {
+                onDone?.Invoke(new CommunityActionResult
+                {
+                    Success = false,
+                    DreamCode = dreamCode ?? string.Empty,
+                    Message = _helper.Translation.Get("community.action.failed")
+                });
+                return;
+            }
+
+            if (!TryGetValidBaseUrl(out string baseUrl))
+            {
+                onDone?.Invoke(new CommunityActionResult
+                {
+                    Success = false,
+                    OfflineDisabled = true,
+                    DreamCode = normCode,
+                    Message = _helper.Translation.Get("community.action.offline")
+                });
+                return;
+            }
+
+            string? editToken = sendEditToken ? _catalog.FindOwnedRecord(normCode)?.EditToken : null;
+            DreamCommunityMeta baselineMeta = _catalog.FindEntryByCode(normCode)?.Community.Clone() ?? new DreamCommunityMeta();
+            string reactUrl = $"{baseUrl}/react/{Uri.EscapeDataString(normCode)}";
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    string bodyJson = kudosType != null
+                        ? JsonSerializer.Serialize(new { action = actionName, kudosType })
+                        : JsonSerializer.Serialize(new { action = actionName });
+
+                    using var req = new HttpRequestMessage(HttpMethod.Post, reactUrl)
+                    {
+                        Content = new StringContent(bodyJson, Encoding.UTF8, "application/json")
+                    };
+                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    if (!string.IsNullOrWhiteSpace(editToken))
+                        req.Headers.Add("X-Edit-Token", editToken);
+
+                    using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
+                    string respBody = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    int status = (int)resp.StatusCode;
+
+                    if (status == (int)HttpStatusCode.Forbidden ||
+                        respBody.Contains("self_vote", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string selfMsg = _helper.Translation.Get("community.vote.self_error");
+                        _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                        {
+                            Success = false,
+                            SelfVoteBlocked = true,
+                            DreamCode = normCode,
+                            Message = selfMsg
+                        }));
+                        return;
+                    }
+
+                    if (status == 429 ||
+                        respBody.Contains("weekly_limit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int maxV = _catalog.MaxWeeklyVotes;
+                        string limMsg = _helper.Translation.Get("community.vote.limit_error", new { max = maxV });
+                        _pendingMainThreadActions.Enqueue(() =>
+                        {
+                            _catalog.UpdateWeeklyCompetitionState(null, 0, null);
+                            onDone?.Invoke(new CommunityActionResult
+                            {
+                                Success = false,
+                                WeeklyLimitReached = true,
+                                DreamCode = normCode,
+                                RemainingWeeklyVotes = 0,
+                                MaxWeeklyVotes = maxV,
+                                Message = limMsg
+                            });
+                        });
+                        return;
+                    }
+
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        _monitor.Log($"[ValleyDreams] Cloud POST /react/{normCode} ({actionName}) returned HTTP {status}.", LogLevel.Warn);
+                        string failMsg = _helper.Translation.Get("community.action.failed");
+                        _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                        {
+                            Success = false,
+                            DreamCode = normCode,
+                            Message = failMsg
+                        }));
+                        return;
+                    }
+
+                    ParseCommunityResponsePayload(
+                        respBody,
+                        baselineMeta,
+                        actionName,
+                        kudosType,
+                        out DreamCommunityMeta updatedMeta,
+                        out int? remVotes,
+                        out int? maxVotes);
+
+                    _pendingMainThreadActions.Enqueue(() =>
+                    {
+                        if (remVotes.HasValue || maxVotes.HasValue)
+                            _catalog.UpdateWeeklyCompetitionState(null, remVotes, maxVotes);
+                        else if (actionName == "vote")
+                        {
+                            int delta = updatedMeta.MyVoted ? -1 : 1;
+                            _catalog.UpdateWeeklyCompetitionState(null, _catalog.RemainingWeeklyVotes + delta, null);
+                        }
+
+                        _catalog.UpdateCommunityMeta(normCode, updatedMeta);
+                        onDone?.Invoke(new CommunityActionResult
+                        {
+                            Success = true,
+                            DreamCode = normCode,
+                            Meta = updatedMeta,
+                            RemainingWeeklyVotes = _catalog.RemainingWeeklyVotes,
+                            MaxWeeklyVotes = _catalog.MaxWeeklyVotes
+                        });
+                    });
+                }
+                catch (Exception ex)
+                {
+                    _monitor.Log($"[ValleyDreams] Cloud POST /react/{normCode} ({actionName}) failed: {ex.Message}", LogLevel.Warn);
+                    string failMsg = _helper.Translation.Get("community.action.failed");
+                    _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                    {
+                        Success = false,
+                        DreamCode = normCode,
+                        Message = failMsg
+                    }));
+                }
+            });
+        }
+
+        public void FetchFarmStatsAsync(string dreamCode, Action<CommunityActionResult>? onDone = null)
+        {
+            string normCode = DreamCardProfile.NormalizeDreamCode(dreamCode);
+            if (string.IsNullOrWhiteSpace(normCode))
+            {
+                onDone?.Invoke(new CommunityActionResult
+                {
+                    Success = false,
+                    DreamCode = dreamCode ?? string.Empty,
+                    Message = _helper.Translation.Get("community.stats.none_bound")
+                });
+                return;
+            }
+
+            if (!TryGetValidBaseUrl(out string baseUrl))
+            {
+                onDone?.Invoke(new CommunityActionResult
+                {
+                    Success = false,
+                    OfflineDisabled = true,
+                    DreamCode = normCode,
+                    Message = _helper.Translation.Get("community.action.offline")
+                });
+                return;
+            }
+
+            DreamCommunityMeta baseline = _catalog.FindEntryByCode(normCode)?.Community.Clone() ?? new DreamCommunityMeta();
+            string statsUrl = $"{baseUrl}/stats/{Uri.EscapeDataString(normCode)}";
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, statsUrl);
+                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+
+                    using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        _monitor.Log($"[ValleyDreams] Cloud GET /stats/{normCode} returned HTTP {(int)resp.StatusCode}.", LogLevel.Warn);
+                        string failMsg = _helper.Translation.Get("community.action.failed");
+                        _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                        {
+                            Success = false,
+                            DreamCode = normCode,
+                            Message = failMsg
+                        }));
+                        return;
+                    }
+
+                    string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    ParseCommunityResponsePayload(
+                        body,
+                        baseline,
+                        actionName: null,
+                        kudosType: null,
+                        out DreamCommunityMeta statsMeta,
+                        out int? remVotes,
+                        out int? maxVotes);
+
+                    _pendingMainThreadActions.Enqueue(() =>
+                    {
+                        if (remVotes.HasValue || maxVotes.HasValue)
+                            _catalog.UpdateWeeklyCompetitionState(null, remVotes, maxVotes);
+                        _catalog.UpdateCommunityMeta(normCode, statsMeta);
+                        onDone?.Invoke(new CommunityActionResult
+                        {
+                            Success = true,
+                            DreamCode = normCode,
+                            Meta = statsMeta,
+                            RemainingWeeklyVotes = _catalog.RemainingWeeklyVotes,
+                            MaxWeeklyVotes = _catalog.MaxWeeklyVotes
+                        });
+                    });
+                }
+                catch (Exception ex)
+                {
+                    _monitor.Log($"[ValleyDreams] Cloud GET /stats/{normCode} failed: {ex.Message}", LogLevel.Warn);
+                    string failMsg = _helper.Translation.Get("community.action.failed");
+                    _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                    {
+                        Success = false,
+                        DreamCode = normCode,
+                        Message = failMsg
+                    }));
+                }
             });
         }
 
@@ -902,6 +1208,35 @@ namespace ValleyDreams.Services
             });
         }
 
+        private static bool TryVerifyReadablePng(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                    return false;
+
+                using FileStream fs = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (fs.Length < 33)
+                    return false;
+
+                byte[] bytes = new byte[fs.Length];
+                int offset = 0;
+                while (offset < bytes.Length)
+                {
+                    int read = fs.Read(bytes, offset, bytes.Length - offset);
+                    if (read <= 0)
+                        break;
+                    offset += read;
+                }
+
+                return offset == bytes.Length && DreamCatalogService.IsCompletePng(bytes);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private bool TryGetValidBaseUrl(out string baseUrl)
         {
             baseUrl = string.Empty;
@@ -917,10 +1252,20 @@ namespace ValleyDreams.Services
             return true;
         }
 
-        private bool TryParseCloudDreamResponse(string jsonText, string expectedCode, out DreamFarmSnapshot? snapshot, out byte[]? pngBytes)
+        private bool TryParseCloudDreamResponse(
+            string jsonText,
+            string expectedCode,
+            out DreamFarmSnapshot? snapshot,
+            out byte[]? pngBytes,
+            out DreamCommunityMeta? communityMeta,
+            out int? remainingWeeklyVotes,
+            out int? maxWeeklyVotes)
         {
             snapshot = null;
             pngBytes = null;
+            communityMeta = null;
+            remainingWeeklyVotes = null;
+            maxWeeklyVotes = null;
 
             try
             {
@@ -956,6 +1301,24 @@ namespace ValleyDreams.Services
                 if (!DreamCardProfile.LooksLikeDreamCode(snapshot.DreamCode))
                     snapshot.DreamCode = expectedCode;
 
+                remainingWeeklyVotes = TryGetIntAnyCase(root, "remainingWeeklyVotes", "remaining_weekly_votes");
+                maxWeeklyVotes = TryGetIntAnyCase(root, "maxWeeklyVotes", "max_weekly_votes");
+
+                if (root.TryGetProperty("community", out JsonElement commEl) && commEl.ValueKind == JsonValueKind.Object)
+                {
+                    communityMeta = ParseCommunityMetaFromElement(commEl, null);
+                }
+                else if (root.TryGetProperty("stats", out JsonElement statsEl) && statsEl.ValueKind == JsonValueKind.Object)
+                {
+                    communityMeta = ParseCommunityMetaFromElement(statsEl, null);
+                }
+                else
+                {
+                    DreamCommunityMeta candidate = ParseCommunityMetaFromElement(root, null);
+                    if (candidate.HasAnyCommunityActivity)
+                        communityMeta = candidate;
+                }
+
                 string? rawPreviewB64 = TryGetStringAnyCase(root, "previewPngBase64", "preview_png_base64");
                 if (!string.IsNullOrWhiteSpace(rawPreviewB64))
                 {
@@ -989,11 +1352,20 @@ namespace ValleyDreams.Services
             }
         }
 
-        private static List<CloudCatalogStub> ParseCatalogResponse(string jsonText)
+        private sealed class ParsedCloudCatalog
         {
-            var list = new List<CloudCatalogStub>();
+            public List<CloudCatalogStub> Stubs { get; } = new();
+            public List<WeeklyWinnerRecord> HallOfFame { get; } = new();
+            public string? WeekKey { get; set; }
+            public int? RemainingWeeklyVotes { get; set; }
+            public int? MaxWeeklyVotes { get; set; }
+        }
+
+        private static ParsedCloudCatalog ParseCatalogResponse(string jsonText)
+        {
+            var result = new ParsedCloudCatalog();
             if (string.IsNullOrWhiteSpace(jsonText))
-                return list;
+                return result;
 
             try
             {
@@ -1007,17 +1379,46 @@ namespace ValleyDreams.Services
                 }
                 else if (root.ValueKind == JsonValueKind.Object)
                 {
+                    result.WeekKey = TryGetStringAnyCase(root, "weekKey", "week_key");
+                    result.RemainingWeeklyVotes = TryGetIntAnyCase(root, "remainingWeeklyVotes", "remaining_weekly_votes");
+                    result.MaxWeeklyVotes = TryGetIntAnyCase(root, "maxWeeklyVotes", "max_weekly_votes");
+
+                    if ((root.TryGetProperty("hallOfFame", out JsonElement hofEl) ||
+                         root.TryGetProperty("hall_of_fame", out hofEl)) &&
+                        hofEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement h in hofEl.EnumerateArray())
+                        {
+                            if (h.ValueKind != JsonValueKind.Object)
+                                continue;
+
+                            string hCode = TryGetStringAnyCase(h, "dreamCode", "dream_code") ?? string.Empty;
+                            string hFarm = TryGetStringAnyCase(h, "farmName", "farm_name") ?? hCode;
+                            if (string.IsNullOrWhiteSpace(hFarm))
+                                continue;
+
+                            result.HallOfFame.Add(new WeeklyWinnerRecord
+                            {
+                                WeekKey = TryGetStringAnyCase(h, "weekKey", "week_key") ?? string.Empty,
+                                DreamCode = string.IsNullOrWhiteSpace(hCode) ? string.Empty : DreamCardProfile.NormalizeDreamCode(hCode),
+                                FarmName = hFarm.Trim(),
+                                AuthorName = (TryGetStringAnyCase(h, "authorName", "author_name") ?? "Farmer").Trim(),
+                                Votes = TryGetIntAnyCase(h, "votes", "weekly_votes", "weeklyVotes") ?? 0
+                            });
+                        }
+                    }
+
                     if (!root.TryGetProperty("farms", out arrayEl) &&
                         !root.TryGetProperty("catalog", out arrayEl) &&
                         !root.TryGetProperty("items", out arrayEl) &&
                         !root.TryGetProperty("results", out arrayEl))
                     {
-                        return list;
+                        return result;
                     }
                 }
 
                 if (arrayEl.ValueKind != JsonValueKind.Array)
-                    return list;
+                    return result;
 
                 foreach (JsonElement item in arrayEl.EnumerateArray())
                 {
@@ -1028,7 +1429,11 @@ namespace ValleyDreams.Services
                     if (string.IsNullOrWhiteSpace(code))
                         continue;
 
-                    list.Add(new CloudCatalogStub
+                    DreamCommunityMeta comm = item.TryGetProperty("community", out JsonElement commEl) && commEl.ValueKind == JsonValueKind.Object
+                        ? ParseCommunityMetaFromElement(commEl, ParseCommunityMetaFromElement(item, null))
+                        : ParseCommunityMetaFromElement(item, null);
+
+                    result.Stubs.Add(new CloudCatalogStub
                     {
                         DreamCode = DreamCardProfile.NormalizeDreamCode(code),
                         FarmName = TryGetStringAnyCase(item, "farm_name", "farmName") ?? code,
@@ -1037,16 +1442,163 @@ namespace ValleyDreams.Services
                         CardThemeId = TryGetStringAnyCase(item, "card_theme", "cardThemeId", "cardTheme") ?? "parchment",
                         CardStampId = TryGetStringAnyCase(item, "card_stamp", "cardStampId", "cardStamp") ?? "star",
                         Season = TryGetStringAnyCase(item, "season") ?? "spring",
-                        UpdatedAtUtc = TryGetStringAnyCase(item, "updated_at", "updatedAtUtc", "updatedAt") ?? string.Empty
+                        UpdatedAtUtc = TryGetStringAnyCase(item, "updated_at", "updatedAtUtc", "updatedAt") ?? string.Empty,
+                        Community = comm
                     });
                 }
             }
             catch
             {
-                // Return partial/empty list safely
+                // Return partial/empty catalog safely
             }
 
-            return list;
+            return result;
+        }
+
+        private static void ParseCommunityResponsePayload(
+            string jsonText,
+            DreamCommunityMeta baseline,
+            string? actionName,
+            string? kudosType,
+            out DreamCommunityMeta resultMeta,
+            out int? remainingWeeklyVotes,
+            out int? maxWeeklyVotes)
+        {
+            resultMeta = baseline.Clone();
+            remainingWeeklyVotes = null;
+            maxWeeklyVotes = null;
+
+            if (!string.IsNullOrWhiteSpace(jsonText))
+            {
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(jsonText);
+                    JsonElement root = doc.RootElement;
+                    if (root.ValueKind == JsonValueKind.Object)
+                    {
+                        remainingWeeklyVotes = TryGetIntAnyCase(root, "remainingWeeklyVotes", "remaining_weekly_votes");
+                        maxWeeklyVotes = TryGetIntAnyCase(root, "maxWeeklyVotes", "max_weekly_votes");
+
+                        JsonElement target = root;
+                        bool hasNestedTarget = false;
+                        if (root.TryGetProperty("community", out JsonElement cEl) && cEl.ValueKind == JsonValueKind.Object)
+                        {
+                            target = cEl;
+                            hasNestedTarget = true;
+                        }
+                        else if (root.TryGetProperty("stats", out JsonElement sEl) && sEl.ValueKind == JsonValueKind.Object)
+                        {
+                            target = sEl;
+                            hasNestedTarget = true;
+                        }
+                        else if (root.TryGetProperty("farm", out JsonElement fEl) && fEl.ValueKind == JsonValueKind.Object)
+                        {
+                            target = fEl;
+                            hasNestedTarget = true;
+                        }
+
+                        resultMeta = ParseCommunityMetaFromElement(target, resultMeta);
+                        if (hasNestedTarget)
+                            resultMeta = ParseCommunityMetaFromElement(root, resultMeta);
+
+                        // Handle explicit toggle flags returned by /react (e.g. hearted/voted/active/kudosType)
+                        bool? explicitHearted = TryGetBoolAnyCase(root, "hearted", "myHearted", "my_hearted");
+                        bool? explicitVoted = TryGetBoolAnyCase(root, "voted", "myVoted", "my_voted");
+                        string? explicitKudos = TryGetStringAnyCase(root, "myKudos", "my_kudos", "kudosType", "kudos_type");
+
+                        if (actionName == "heart" && explicitHearted.HasValue)
+                            resultMeta.MyHearted = explicitHearted.Value;
+                        if (actionName == "vote" && explicitVoted.HasValue)
+                            resultMeta.MyVoted = explicitVoted.Value;
+                        if (actionName == "kudos" && !string.IsNullOrWhiteSpace(explicitKudos))
+                            resultMeta.MyKudos = explicitKudos.Trim().ToLowerInvariant();
+                        return;
+                    }
+                }
+                catch
+                {
+                    // Fall back to optimistic local toggle if response body was empty/plain
+                }
+            }
+
+            // Optimistic fallback if server returned 200 OK without full JSON body
+            if (actionName == "heart")
+            {
+                resultMeta.MyHearted = !resultMeta.MyHearted;
+                resultMeta.HeartsCount = Math.Max(0, resultMeta.HeartsCount + (resultMeta.MyHearted ? 1 : -1));
+            }
+            else if (actionName == "vote")
+            {
+                resultMeta.MyVoted = !resultMeta.MyVoted;
+                resultMeta.WeeklyVotes = Math.Max(0, resultMeta.WeeklyVotes + (resultMeta.MyVoted ? 1 : -1));
+            }
+            else if (actionName == "kudos" && !string.IsNullOrWhiteSpace(kudosType))
+            {
+                resultMeta.MyKudos = kudosType;
+            }
+        }
+
+        private static DreamCommunityMeta ParseCommunityMetaFromElement(JsonElement obj, DreamCommunityMeta? seed)
+        {
+            DreamCommunityMeta meta = seed != null ? seed.Clone() : new DreamCommunityMeta();
+            if (obj.ValueKind != JsonValueKind.Object)
+                return meta;
+
+            int? visits = TryGetIntAnyCase(obj, "visits_count", "visitsCount", "visits");
+            if (visits.HasValue) meta.VisitsCount = Math.Max(0, visits.Value);
+
+            int? hearts = TryGetIntAnyCase(obj, "hearts_count", "heartsCount", "hearts");
+            if (hearts.HasValue) meta.HeartsCount = Math.Max(0, hearts.Value);
+
+            int? votes = TryGetIntAnyCase(obj, "weekly_votes", "weeklyVotes", "votes");
+            if (votes.HasValue) meta.WeeklyVotes = Math.Max(0, votes.Value);
+
+            int? rank = TryGetIntAnyCase(obj, "weekly_rank", "weeklyRank", "rank");
+            if (rank.HasValue) meta.WeeklyRank = Math.Max(0, rank.Value);
+
+            int? wins = TryGetIntAnyCase(obj, "weekly_wins", "weeklyWins", "wins");
+            if (wins.HasValue) meta.WeeklyWins = Math.Max(0, wins.Value);
+
+            bool? mayorPick = TryGetBoolAnyCase(obj, "mayor_pick", "mayorPick", "isMayorPick", "is_mayor_pick");
+            if (mayorPick.HasValue) meta.IsMayorPick = mayorPick.Value;
+
+            double? trend = TryGetDoubleAnyCase(obj, "trend_score", "trendScore");
+            if (trend.HasValue) meta.TrendScore = trend.Value;
+
+            int? kCozy = TryGetIntAnyCase(obj, "kudos_cozy", "kudosCozy");
+            if (kCozy.HasValue) meta.KudosCozy = Math.Max(0, kCozy.Value);
+
+            int? kInterior = TryGetIntAnyCase(obj, "kudos_interior", "kudosInterior");
+            if (kInterior.HasValue) meta.KudosInterior = Math.Max(0, kInterior.Value);
+
+            int? kCreative = TryGetIntAnyCase(obj, "kudos_creative", "kudosCreative");
+            if (kCreative.HasValue) meta.KudosCreative = Math.Max(0, kCreative.Value);
+
+            int? kDetail = TryGetIntAnyCase(obj, "kudos_detail", "kudosDetail");
+            if (kDetail.HasValue) meta.KudosDetail = Math.Max(0, kDetail.Value);
+
+            if (obj.TryGetProperty("kudos", out JsonElement kudosObj) && kudosObj.ValueKind == JsonValueKind.Object)
+            {
+                int? kc = TryGetIntAnyCase(kudosObj, "cozy");
+                if (kc.HasValue) meta.KudosCozy = Math.Max(0, kc.Value);
+                int? ki = TryGetIntAnyCase(kudosObj, "interior");
+                if (ki.HasValue) meta.KudosInterior = Math.Max(0, ki.Value);
+                int? kcr = TryGetIntAnyCase(kudosObj, "creative");
+                if (kcr.HasValue) meta.KudosCreative = Math.Max(0, kcr.Value);
+                int? kd = TryGetIntAnyCase(kudosObj, "detail");
+                if (kd.HasValue) meta.KudosDetail = Math.Max(0, kd.Value);
+            }
+
+            bool? myHearted = TryGetBoolAnyCase(obj, "my_hearted", "myHearted");
+            if (myHearted.HasValue) meta.MyHearted = myHearted.Value;
+
+            bool? myVoted = TryGetBoolAnyCase(obj, "my_voted", "myVoted");
+            if (myVoted.HasValue) meta.MyVoted = myVoted.Value;
+
+            string? myKudos = TryGetStringAnyCase(obj, "my_kudos", "myKudos");
+            if (myKudos != null) meta.MyKudos = myKudos.Trim().ToLowerInvariant();
+
+            return meta;
         }
 
         private static string? TryGetStringAnyCase(JsonElement obj, params string[] names)
@@ -1055,6 +1607,54 @@ namespace ValleyDreams.Services
             {
                 if (obj.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.String)
                     return el.GetString();
+            }
+
+            return null;
+        }
+
+        private static int? TryGetIntAnyCase(JsonElement obj, params string[] names)
+        {
+            foreach (string name in names)
+            {
+                if (!obj.TryGetProperty(name, out JsonElement el))
+                    continue;
+                if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int val))
+                    return val;
+                if (el.ValueKind == JsonValueKind.String && int.TryParse(el.GetString(), out int parsed))
+                    return parsed;
+            }
+
+            return null;
+        }
+
+        private static double? TryGetDoubleAnyCase(JsonElement obj, params string[] names)
+        {
+            foreach (string name in names)
+            {
+                if (!obj.TryGetProperty(name, out JsonElement el))
+                    continue;
+                if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double val))
+                    return val;
+                if (el.ValueKind == JsonValueKind.String &&
+                    double.TryParse(el.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed))
+                    return parsed;
+            }
+
+            return null;
+        }
+
+        private static bool? TryGetBoolAnyCase(JsonElement obj, params string[] names)
+        {
+            foreach (string name in names)
+            {
+                if (!obj.TryGetProperty(name, out JsonElement el))
+                    continue;
+                if (el.ValueKind == JsonValueKind.True)
+                    return true;
+                if (el.ValueKind == JsonValueKind.False)
+                    return false;
+                if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int n))
+                    return n != 0;
             }
 
             return null;

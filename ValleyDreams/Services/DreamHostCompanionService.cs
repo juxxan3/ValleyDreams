@@ -14,25 +14,42 @@ namespace ValleyDreams.Services
 {
     public sealed class DreamHostCompanionService
     {
-        private const float FollowStopDistPx = 116f;   // ~1.8 tiles
-        private const float FollowStartDistPx = 152f;  // ~2.4 tiles
-        private const float TeleportCatchupPx = 704f;  // ~11 tiles
-        private const float MoveSpeedPx = 4.3f;
-        private const int BubbleDurationTicks = 270;   // ~4.5s at 60 FPS
+        private const float FollowStopDistPx = 108f;     // ~1.7 tiles
+        private const float FollowStartDistPx = 136f;    // ~2.1 tiles
+        private const float TeleportCatchupPx = 704f;    // ~11 tiles
+        private const float MaxMoveSpeedPx = 6.6f;
+        private const float BreadcrumbStepPx = 12f;
+        private const float BreadcrumbReachPx = 18f;
+        private const int MaxBreadcrumbs = 60;
+        private const float DirectionDominanceRatio = 1.25f;
+        private const float IdleDirectionDeadzoneRatio = 1.15f;
+        private const int DirectionHysteresisTicks = 6;
+        private const int BubbleDurationTicks = 270;     // ~4.5s at 60 FPS
 
         private static readonly int[] WalkFramesDown = { 0, 1, 0, 2 };
         private static readonly int[] WalkFramesRight = { 6, 7, 6, 8 };
         private static readonly int[] WalkFramesUp = { 12, 13, 12, 14 };
 
+        private int _lastAnimDirection = -1;
+        private bool _lastAnimWalking;
+        private int _pendingDirection = -1;
+        private int _pendingDirectionTicks;
+
         private readonly IModHelper _helper;
         private readonly IMonitor _monitor;
         private readonly Random _rng = new();
+        private readonly Queue<Vector2> _breadcrumbs = new();
 
         private Farmer? _hostPuppet;
         private DreamHostAppearance? _appearance;
         private string _hostDisplayName = string.Empty;
         private readonly List<string> _resolvedLines = new();
 
+        private Vector2 _exactPosition;
+        private Vector2 _lastRecordedPlayerPos;
+        private Vector2 _prevPlayerPos;
+        private bool _hasPlayerPosSample;
+        private float _currentSpeed;
         private bool _isWalking;
         private int _facingDirection = 2;
         private int _nextLineIndex;
@@ -99,6 +116,9 @@ namespace ValleyDreams.Services
             Vector2 startPos = new(startTile.X * Game1.tileSize, startTile.Y * Game1.tileSize);
 
             _hostPuppet = CreateEphemeralFarmerPuppet(app, _hostDisplayName, startPos, tourLocation);
+            _exactPosition = startPos;
+            _currentSpeed = 0f;
+            ResetBreadcrumbs();
             _facingDirection = 1; // Facing right toward arriving visitor
             _isWalking = false;
             IsFollowing = app.StartFollowingByDefault;
@@ -124,8 +144,13 @@ namespace ValleyDreams.Services
             if (IsFollowing)
             {
                 PlaceBehindPlayer(newTourLocation);
+                _currentSpeed = 0f;
                 _isWalking = false;
                 UpdateSpriteFrame();
+            }
+            else
+            {
+                ResetBreadcrumbs();
             }
         }
 
@@ -216,26 +241,96 @@ namespace ValleyDreams.Services
 
             if (IsFollowing && Context.IsPlayerFree && !Game1.isWarping && !Game1.fadeToBlack)
             {
-                Vector2 target = Game1.player.Position;
-                Vector2 delta = target - _hostPuppet.Position;
-                float dist = delta.Length();
+                Vector2 playerPos = Game1.player.Position;
+                float playerStepSpeed = _hasPlayerPosSample
+                    ? Vector2.Distance(playerPos, _prevPlayerPos)
+                    : 0f;
+                _prevPlayerPos = playerPos;
 
-                if (dist > TeleportCatchupPx)
+                if (!_hasPlayerPosSample)
+                {
+                    _lastRecordedPlayerPos = playerPos;
+                    _hasPlayerPosSample = true;
+                }
+                else if (Vector2.Distance(playerPos, _lastRecordedPlayerPos) >= BreadcrumbStepPx)
+                {
+                    _breadcrumbs.Enqueue(playerPos);
+                    _lastRecordedPlayerPos = playerPos;
+                    while (_breadcrumbs.Count > MaxBreadcrumbs)
+                        _breadcrumbs.Dequeue();
+                }
+
+                float distToPlayer = Vector2.Distance(playerPos, _exactPosition);
+
+                if (distToPlayer > TeleportCatchupPx)
                 {
                     PlaceBehindPlayer(Game1.currentLocation);
+                    _currentSpeed = 0f;
                     _isWalking = false;
-                }
-                else if (dist > FollowStartDistPx || (_isWalking && dist > FollowStopDistPx))
-                {
-                    _isWalking = true;
-                    Vector2 step = Vector2.Normalize(delta) * MoveSpeedPx;
-                    _hostPuppet.Position += step;
-                    _facingDirection = VectorToDirection(delta);
                 }
                 else
                 {
-                    _isWalking = false;
-                    _facingDirection = VectorToDirection(delta);
+                    bool shouldMove = distToPlayer > FollowStartDistPx || (_isWalking && distToPlayer > FollowStopDistPx);
+
+                    if (shouldMove)
+                    {
+                        // Trim reached waypoints while keeping a natural trail behind the visitor
+                        while (_breadcrumbs.Count > 1 && Vector2.Distance(_breadcrumbs.Peek(), _exactPosition) <= BreadcrumbReachPx)
+                            _breadcrumbs.Dequeue();
+
+                        Vector2 waypoint = _breadcrumbs.Count > 0 ? _breadcrumbs.Peek() : playerPos;
+                        Vector2 moveDelta = waypoint - _exactPosition;
+                        float moveDist = moveDelta.Length();
+
+                        if (moveDist < 4f && _breadcrumbs.Count > 0)
+                        {
+                            _breadcrumbs.Dequeue();
+                            waypoint = _breadcrumbs.Count > 0 ? _breadcrumbs.Peek() : playerPos;
+                            moveDelta = waypoint - _exactPosition;
+                            moveDist = moveDelta.Length();
+                        }
+
+                        if (moveDist > 2f)
+                        {
+                            // Smoothly match player's tour-buffed pace (with gentle catch-up & progressive braking)
+                            float catchupBoost = distToPlayer > 220f ? 0.85f : 0f;
+                            float desiredSpeed = Math.Clamp(
+                                Math.Max(playerStepSpeed, 4.2f) + catchupBoost,
+                                2.8f,
+                                MaxMoveSpeedPx);
+
+                            if (distToPlayer < FollowStopDistPx + 48f)
+                            {
+                                float t = Math.Clamp((distToPlayer - FollowStopDistPx) / 48f, 0.28f, 1f);
+                                desiredSpeed *= t;
+                            }
+
+                            _currentSpeed = MathHelper.Lerp(_currentSpeed, desiredSpeed, 0.26f);
+                            float stepLen = Math.Min(_currentSpeed, moveDist);
+                            Vector2 dir = moveDelta / moveDist;
+                            _exactPosition += dir * stepLen;
+                            _hostPuppet.Position = new Vector2(MathF.Round(_exactPosition.X), MathF.Round(_exactPosition.Y));
+
+                            UpdateFacingWithHysteresis(moveDelta);
+                            _isWalking = _currentSpeed >= 0.45f;
+                        }
+                        else
+                        {
+                            _currentSpeed = MathHelper.Lerp(_currentSpeed, 0f, 0.35f);
+                            _isWalking = _currentSpeed >= 0.45f;
+                        }
+                    }
+                    else
+                    {
+                        // Smooth braking to natural idle facing visitor
+                        _currentSpeed = MathHelper.Lerp(_currentSpeed, 0f, 0.35f);
+                        if (_currentSpeed < 0.2f)
+                            _currentSpeed = 0f;
+
+                        _isWalking = false;
+                        _hostPuppet.Position = new Vector2(MathF.Round(_exactPosition.X), MathF.Round(_exactPosition.Y));
+                        UpdateFacingWithHysteresis(playerPos - _exactPosition, allowImmediateIdleFace: true);
+                    }
                 }
 
                 // Ambient cozy speech bubble every ~18-25s while walking together
@@ -249,6 +344,9 @@ namespace ValleyDreams.Services
             }
             else
             {
+                _currentSpeed = MathHelper.Lerp(_currentSpeed, 0f, 0.35f);
+                if (_currentSpeed < 0.2f)
+                    _currentSpeed = 0f;
                 _isWalking = false;
             }
 
@@ -273,24 +371,30 @@ namespace ValleyDreams.Services
             catch (Exception ex)
             {
                 _monitor.Log($"[ValleyDreams] Host companion draw error: {ex.Message}", LogLevel.Trace);
-                return;
             }
+        }
 
-            if (photoMode || Game1.activeClickableMenu != null)
+        public void OnRenderedWorld(SpriteBatch b, bool photoMode)
+        {
+            if (photoMode ||
+                Game1.activeClickableMenu != null ||
+                _hostPuppet == null ||
+                Game1.currentLocation == null ||
+                _hostPuppet.currentLocation != Game1.currentLocation)
                 return;
 
             Vector2 localHead = Game1.GlobalToLocal(
                 Game1.viewport,
-                new Vector2(_hostPuppet.Position.X + 32f, _hostPuppet.Position.Y - 96f));
+                new Vector2(MathF.Round(_hostPuppet.Position.X) + 32f, MathF.Round(_hostPuppet.Position.Y) - 106f));
 
             if (!string.IsNullOrWhiteSpace(_activeBubbleText) && ModEntry.CurrentTick <= _bubbleExpireTick)
             {
                 float alpha = ComputeBubbleAlpha();
                 DrawSpeechBubble(b, localHead, _activeBubbleText!, alpha);
             }
-            else if (Game1.player != null && Vector2.Distance(Game1.player.Tile, HostTile) <= 3.5f)
+            else if (Game1.player != null && Vector2.Distance(Game1.player.Tile, HostTile) <= 4.0f)
             {
-                DrawNameTag(b, localHead + new Vector2(0f, 18f), _hostDisplayName);
+                DrawNameTag(b, localHead + new Vector2(0f, 12f), _hostDisplayName);
             }
         }
 
@@ -300,10 +404,17 @@ namespace ValleyDreams.Services
             _appearance = null;
             _hostDisplayName = string.Empty;
             _resolvedLines.Clear();
+            _breadcrumbs.Clear();
+            _hasPlayerPosSample = false;
+            _currentSpeed = 0f;
             _activeBubbleText = null;
             _bubbleExpireTick = 0;
             IsFollowing = false;
             _isWalking = false;
+            _lastAnimDirection = -1;
+            _lastAnimWalking = false;
+            _pendingDirection = -1;
+            _pendingDirectionTicks = 0;
         }
 
         private Farmer CreateEphemeralFarmerPuppet(DreamHostAppearance app, string name, Vector2 startPos, GameLocation loc)
@@ -360,6 +471,8 @@ namespace ValleyDreams.Services
                     if (boots != null)
                         puppet.boots.Value = boots;
                 }
+
+                puppet.FarmerRenderer.MarkSpriteDirty();
             }
             catch (Exception ex)
             {
@@ -386,8 +499,83 @@ namespace ValleyDreams.Services
             if (!loc.isTileOnMap(candidateTile))
                 candidateTile = Game1.player.Tile;
 
-            _hostPuppet.Position = candidateTile * Game1.tileSize;
+            _exactPosition = candidateTile * Game1.tileSize;
+            _hostPuppet.Position = new Vector2(MathF.Round(_exactPosition.X), MathF.Round(_exactPosition.Y));
             _hostPuppet.currentLocation = loc;
+            ResetBreadcrumbs();
+        }
+
+        private void ResetBreadcrumbs()
+        {
+            _breadcrumbs.Clear();
+            _pendingDirection = -1;
+            _pendingDirectionTicks = 0;
+            if (Game1.player != null)
+            {
+                _lastRecordedPlayerPos = Game1.player.Position;
+                _prevPlayerPos = Game1.player.Position;
+                _hasPlayerPosSample = true;
+            }
+            else
+            {
+                _hasPlayerPosSample = false;
+            }
+        }
+
+        private void UpdateFacingWithHysteresis(Vector2 delta, bool allowImmediateIdleFace = false)
+        {
+            float absX = Math.Abs(delta.X);
+            float absY = Math.Abs(delta.Y);
+            if (absX < 2f && absY < 2f)
+                return;
+
+            int candidate = VectorToDirection(delta);
+            if (candidate == _facingDirection)
+            {
+                _pendingDirection = -1;
+                _pendingDirectionTicks = 0;
+                return;
+            }
+
+            bool clearAxisLead = candidate is 1 or 3
+                ? absX > absY * DirectionDominanceRatio
+                : absY > absX * DirectionDominanceRatio;
+
+            if (allowImmediateIdleFace)
+            {
+                bool outsideIdleDeadzone = absX > absY * IdleDirectionDeadzoneRatio || absY > absX * IdleDirectionDeadzoneRatio;
+                if (outsideIdleDeadzone)
+                {
+                    _facingDirection = candidate;
+                    _pendingDirection = -1;
+                    _pendingDirectionTicks = 0;
+                }
+                return;
+            }
+
+            if (clearAxisLead)
+            {
+                _facingDirection = candidate;
+                _pendingDirection = -1;
+                _pendingDirectionTicks = 0;
+                return;
+            }
+
+            if (_pendingDirection == candidate)
+            {
+                _pendingDirectionTicks++;
+                if (_pendingDirectionTicks >= DirectionHysteresisTicks)
+                {
+                    _facingDirection = candidate;
+                    _pendingDirection = -1;
+                    _pendingDirectionTicks = 0;
+                }
+            }
+            else
+            {
+                _pendingDirection = candidate;
+                _pendingDirectionTicks = 1;
+            }
         }
 
         private void UpdateSpriteFrame()
@@ -396,28 +584,61 @@ namespace ValleyDreams.Services
                 return;
 
             _hostPuppet.FacingDirection = _facingDirection;
-            int step = _isWalking ? (int)((ModEntry.CurrentTick / 8) % 4) : 0;
+            // Keep running=true consistently while walking so FarmerSprite.Animate* never resets stride frames mid-step
+            _hostPuppet.running = _isWalking;
 
-            int frame;
+            if (_isWalking && Game1.currentGameTime != null)
+            {
+                // Never restart the FarmerSprite cycle while continuing in the same direction
+                if (!_lastAnimWalking || _lastAnimDirection != _facingDirection)
+                    _hostPuppet.FarmerSprite.StopAnimation();
+
+                switch (_facingDirection)
+                {
+                    case 0:
+                        _hostPuppet.FarmerSprite.AnimateUp(Game1.currentGameTime, 0, "");
+                        break;
+                    case 1:
+                        _hostPuppet.FarmerSprite.AnimateRight(Game1.currentGameTime, 0, "");
+                        break;
+                    case 3:
+                        _hostPuppet.FarmerSprite.AnimateLeft(Game1.currentGameTime, 0, "");
+                        break;
+                    default:
+                        _hostPuppet.FarmerSprite.AnimateDown(Game1.currentGameTime, 0, "");
+                        break;
+                }
+
+                _lastAnimWalking = true;
+                _lastAnimDirection = _facingDirection;
+                return;
+            }
+
+            int idleFrame;
             bool flip = false;
             switch (_facingDirection)
             {
-                case 0: // Up
-                    frame = WalkFramesUp[step];
+                case 0:
+                    idleFrame = WalkFramesUp[0];
                     break;
-                case 1: // Right
-                    frame = WalkFramesRight[step];
+                case 1:
+                    idleFrame = WalkFramesRight[0];
                     break;
-                case 3: // Left
-                    frame = WalkFramesRight[step];
+                case 3:
+                    idleFrame = WalkFramesRight[0];
                     flip = true;
                     break;
-                default: // Down
-                    frame = WalkFramesDown[step];
+                default:
+                    idleFrame = WalkFramesDown[0];
                     break;
             }
 
-            _hostPuppet.FarmerSprite.setCurrentSingleFrame(frame, 32000, secondaryArm: false, flip: flip);
+            _hostPuppet.running = false;
+            _hostPuppet.Position = new Vector2(MathF.Round(_exactPosition.X), MathF.Round(_exactPosition.Y));
+            if (_lastAnimWalking || _lastAnimDirection != _facingDirection)
+                _hostPuppet.FarmerSprite.setCurrentSingleFrame(idleFrame, 32000, secondaryArm: false, flip: flip);
+            _lastAnimWalking = false;
+            _lastAnimDirection = _facingDirection;
         }
 
         private string PickNextNiceLine()
@@ -486,38 +707,37 @@ namespace ValleyDreams.Services
             if (alpha <= 0.02f)
                 return;
 
-            const float sc = 0.80f;
-            const int maxTextW = 248;
-            string wrapped = Game1.parseText(rawText, Game1.smallFont, (int)(maxTextW / sc));
+            const int maxTextW = 300;
+            string wrapped = Game1.parseText(rawText, Game1.smallFont, maxTextW);
             string[] lines = wrapped.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
             int lineCount = Math.Min(lines.Length, 4);
 
             float maxLineW = 0f;
             for (int i = 0; i < lineCount; i++)
-                maxLineW = Math.Max(maxLineW, Game1.smallFont.MeasureString(lines[i]).X * sc);
+                maxLineW = Math.Max(maxLineW, Game1.smallFont.MeasureString(lines[i]).X);
 
             int padX = 14;
-            int padY = 9;
-            int w = Math.Clamp((int)Math.Ceiling(maxLineW) + padX * 2, 110, maxTextW + padX * 2);
-            int h = (int)Math.Ceiling(lineCount * Game1.smallFont.LineSpacing * sc) + padY * 2;
-            int x = (int)(centerTop.X - w / 2f);
-            int y = (int)(centerTop.Y - h - 12);
+            int padY = 10;
+            int w = Math.Clamp((int)Math.Ceiling(maxLineW) + padX * 2, 124, maxTextW + padX * 2);
+            int h = lineCount * Game1.smallFont.LineSpacing + padY * 2;
+            int x = (int)Math.Round(centerTop.X - w / 2f);
+            int y = (int)Math.Round(centerTop.Y - h - 12);
 
             // Soft drop shadow
             b.Draw(Game1.staminaRect, new Rectangle(x + 2, y + 3, w, h), Color.Black * (0.18f * alpha));
             // Crisp wood border & warm cream parchment fill
             b.Draw(Game1.staminaRect, new Rectangle(x - 2, y - 2, w + 4, h + 4), DreamUiTheme.WoodBorder * (0.94f * alpha));
-            b.Draw(Game1.staminaRect, new Rectangle(x, y, w, h), DreamUiTheme.CardCream * (0.97f * alpha));
+            b.Draw(Game1.staminaRect, new Rectangle(x, y, w, h), DreamUiTheme.CardCream * (0.98f * alpha));
 
             // Stepped pixel-art triangular tail pointing toward host avatar
-            int tx = (int)centerTop.X;
+            int tx = (int)Math.Round(centerTop.X);
             int ty = y + h;
             b.Draw(Game1.staminaRect, new Rectangle(tx - 7, ty, 14, 3), DreamUiTheme.WoodBorder * (0.94f * alpha));
-            b.Draw(Game1.staminaRect, new Rectangle(tx - 5, ty, 10, 3), DreamUiTheme.CardCream * (0.97f * alpha));
+            b.Draw(Game1.staminaRect, new Rectangle(tx - 5, ty, 10, 3), DreamUiTheme.CardCream * (0.98f * alpha));
             b.Draw(Game1.staminaRect, new Rectangle(tx - 5, ty + 3, 10, 3), DreamUiTheme.WoodBorder * (0.94f * alpha));
-            b.Draw(Game1.staminaRect, new Rectangle(tx - 3, ty + 3, 6, 3), DreamUiTheme.CardCream * (0.97f * alpha));
+            b.Draw(Game1.staminaRect, new Rectangle(tx - 3, ty + 3, 6, 3), DreamUiTheme.CardCream * (0.98f * alpha));
             b.Draw(Game1.staminaRect, new Rectangle(tx - 3, ty + 6, 6, 3), DreamUiTheme.WoodBorder * (0.94f * alpha));
-            b.Draw(Game1.staminaRect, new Rectangle(tx - 1, ty + 6, 2, 2), DreamUiTheme.CardCream * (0.97f * alpha));
+            b.Draw(Game1.staminaRect, new Rectangle(tx - 1, ty + 6, 2, 2), DreamUiTheme.CardCream * (0.98f * alpha));
 
             DreamUiTheme.DrawWrappedText(
                 b,
@@ -526,23 +746,26 @@ namespace ValleyDreams.Services
                 new Rectangle(x + padX, y + padY, w - padX * 2, h - padY * 2 + 4),
                 DreamUiTheme.InkPrimary * alpha,
                 maxLines: 4,
-                scale: sc);
+                scale: 1f);
         }
 
         private static void DrawNameTag(SpriteBatch b, Vector2 centerTop, string name)
         {
-            const float sc = 0.76f;
-            Vector2 sz = Game1.smallFont.MeasureString(name) * sc;
-            int padX = 8;
-            int padY = 4;
-            int w = (int)sz.X + padX * 2;
-            int h = (int)sz.Y + padY * 2;
-            int x = (int)(centerTop.X - w / 2f);
-            int y = (int)(centerTop.Y - h);
+            if (string.IsNullOrWhiteSpace(name))
+                return;
 
-            b.Draw(Game1.staminaRect, new Rectangle(x - 1, y - 1, w + 2, h + 2), new Color(36, 114, 120) * 0.90f);
-            b.Draw(Game1.staminaRect, new Rectangle(x, y, w, h), new Color(252, 244, 218) * 0.94f);
-            b.DrawString(Game1.smallFont, name, new Vector2(x + padX, y + padY), new Color(56, 34, 18), 0f, Vector2.Zero, sc, SpriteEffects.None, 0f);
+            Vector2 sz = Game1.smallFont.MeasureString(name);
+            int padX = 12;
+            int padY = 6;
+            int w = (int)Math.Ceiling(sz.X) + padX * 2;
+            int h = (int)Math.Ceiling(sz.Y) + padY * 2;
+            int x = (int)Math.Round(centerTop.X - w / 2f);
+            int y = (int)Math.Round(centerTop.Y - h);
+
+            b.Draw(Game1.staminaRect, new Rectangle(x + 2, y + 2, w, h), Color.Black * 0.22f);
+            b.Draw(Game1.staminaRect, new Rectangle(x - 2, y - 2, w + 4, h + 4), DreamUiTheme.WoodBorder * 0.96f);
+            b.Draw(Game1.staminaRect, new Rectangle(x, y, w, h), DreamUiTheme.CardCream * 0.98f);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, name, new Vector2(x + padX, y + padY), DreamUiTheme.InkPrimary);
         }
     }
 }

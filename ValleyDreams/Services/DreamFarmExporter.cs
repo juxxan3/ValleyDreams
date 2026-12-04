@@ -17,6 +17,12 @@ using ValleyDreams.UI;
 
 namespace ValleyDreams.Services
 {
+    public sealed class ScreenshotCaptureState
+    {
+        public volatile bool Completed;
+        public volatile bool Succeeded;
+    }
+
     public sealed class DreamExportResult
     {
         public bool Success { get; init; }
@@ -34,6 +40,8 @@ namespace ValleyDreams.Services
         public string PostcardPngPath { get; init; } = string.Empty;
 
         public bool IncludesScreenshot { get; init; }
+
+        public ScreenshotCaptureState? ScreenshotState { get; init; }
 
         public string? ErrorMessage { get; init; }
     }
@@ -56,12 +64,33 @@ namespace ValleyDreams.Services
             WriteIndented = true
         };
 
+        private const ulong ScreenshotPollIntervalTicks = 6;
+        private const ulong ScreenshotPollTimeoutTicks = 420;
+
+        private sealed class PendingScreenshotJob
+        {
+            public string? ReturnedPath { get; set; }
+            public string ScreenshotName { get; init; } = string.Empty;
+            public string UniquePrefix { get; init; } = string.Empty;
+            public DateTime CaptureStartUtc { get; init; }
+            public string DestPreviewPath { get; init; } = string.Empty;
+            public string OutputFolder { get; init; } = string.Empty;
+            public string ZipPath { get; init; } = string.Empty;
+            public string PostcardPath { get; init; } = string.Empty;
+            public DreamFarmSnapshot Snapshot { get; init; } = null!;
+            public ScreenshotCaptureState CaptureState { get; init; } = null!;
+            public ulong StartTick { get; init; }
+            public ulong NextPollTick { get; set; }
+            public volatile bool CallbackFired;
+        }
+
         private readonly IModHelper _helper;
         private readonly IMonitor _monitor;
         private readonly Func<DreamConfig> _getConfig;
         private readonly FreeDecorService _freeDecor;
         private readonly DreamCatalogService _catalog;
         private readonly Action? _onExportCompleted;
+        private readonly List<PendingScreenshotJob> _pendingScreenshotJobs = new();
 
         public string ExportsRootDirectory => Path.Combine(_helper.DirectoryPath, "Exports");
 
@@ -237,10 +266,14 @@ namespace ValleyDreams.Services
                 string relativeFolder = Path.Combine("Exports", folderName);
                 bool isOnFarm = Game1.currentLocation is Farm;
                 bool screenshotRequested = false;
+                ScreenshotCaptureState? screenshotState = null;
 
                 if (isOnFarm && Game1.game1 != null)
                 {
-                    screenshotRequested = TryCaptureFarmPreview(folderName, outputFolder, zipPath, snapshot, postcardPath);
+                    screenshotState = new ScreenshotCaptureState();
+                    screenshotRequested = TryCaptureFarmPreview(codeSuffix, outputFolder, zipPath, snapshot, postcardPath, screenshotState);
+                    if (!screenshotRequested)
+                        screenshotState.Completed = true;
                 }
 
                 string previewPath = Path.Combine(outputFolder, "preview.png");
@@ -276,7 +309,8 @@ namespace ValleyDreams.Services
                     RelativeFolder = relativeFolder,
                     ZipFilePath = zipPath,
                     PostcardPngPath = postcardPath,
-                    IncludesScreenshot = screenshotRequested
+                    IncludesScreenshot = screenshotRequested,
+                    ScreenshotState = screenshotState
                 };
             }
             catch (Exception ex)
@@ -429,6 +463,7 @@ namespace ValleyDreams.Services
                     FreeDecor = _freeDecor.GetPlacementsForLocationKey("FarmHouse")
                 };
 
+                CaptureFarmHouseStructuralState(home, snap);
                 CopyDecoratableContents(home, snap);
                 return snap;
             }
@@ -436,6 +471,42 @@ namespace ValleyDreams.Services
             {
                 _monitor.Log($"[ValleyDreams] Could not export FarmHouse interior: {ex.Message}", LogLevel.Warn);
                 return null;
+            }
+        }
+
+        private static void CaptureFarmHouseStructuralState(FarmHouse home, DreamInteriorSnapshot snap)
+        {
+            snap.CribStyle = home.cribStyle.Value;
+
+            Farmer? owner = home.owner ?? Game1.player;
+            string? spouse = owner?.spouse;
+            if (!string.IsNullOrWhiteSpace(spouse))
+            {
+                snap.SpouseName = spouse.Trim();
+                try
+                {
+                    Point corner = home.GetSpouseRoomCorner();
+                    snap.SpouseRoomCornerX = corner.X;
+                    snap.SpouseRoomCornerY = corner.Y;
+                }
+                catch
+                {
+                    // Fallback coordinates resolved during tour build
+                }
+            }
+
+            if (owner?.mailReceived != null)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string mailKey in owner.mailReceived)
+                {
+                    if (!string.IsNullOrWhiteSpace(mailKey) &&
+                        mailKey.StartsWith("renovation_", StringComparison.OrdinalIgnoreCase) &&
+                        seen.Add(mailKey))
+                    {
+                        snap.AppliedRenovations.Add(mailKey);
+                    }
+                }
             }
         }
 
@@ -447,33 +518,47 @@ namespace ValleyDreams.Services
                 if (b == null || b.daysOfConstructionLeft.Value > 0)
                     continue;
 
-                if (!FreeDecorService.IsShedBuilding(b) || b.indoors?.Value is not DecoratableLocation shedLoc)
+                bool isShed = FreeDecorService.IsShedBuilding(b);
+                bool isCabin = !isShed && b.indoors?.Value is Cabin;
+                if ((!isShed && !isCabin) || b.indoors?.Value is not DecoratableLocation interiorLoc)
                     continue;
 
                 try
                 {
-                    string bType = b.buildingType.Value ?? "Shed";
+                    string bType = b.buildingType?.Value ?? "Shed";
                     bool isBig = bType.Contains("Big", StringComparison.OrdinalIgnoreCase);
-                    string fallbackMap = isBig ? "Maps\\Shed2" : "Maps\\Shed";
-                    string decorKey = $"Shed_{b.tileX.Value}_{b.tileY.Value}";
+                    int upgradeLevel = isCabin && interiorLoc is FarmHouse cabinHome
+                        ? Math.Clamp(cabinHome.upgradeLevel, 0, 3)
+                        : (isBig ? 1 : 0);
+
+                    string fallbackMap = isCabin
+                        ? (upgradeLevel switch { 0 => "Maps\\FarmHouse", 1 => "Maps\\FarmHouse1", _ => "Maps\\FarmHouse2" })
+                        : (isBig ? "Maps\\Shed2" : "Maps\\Shed");
+
+                    string decorKey = isCabin
+                        ? $"Cabin_{b.tileX.Value}_{b.tileY.Value}"
+                        : $"Shed_{b.tileX.Value}_{b.tileY.Value}";
 
                     var snap = new DreamInteriorSnapshot
                     {
-                        InteriorKey = $"Shed_{idx}",
-                        MapPath = !string.IsNullOrWhiteSpace(shedLoc.mapPath?.Value) ? shedLoc.mapPath.Value : fallbackMap,
-                        UpgradeLevel = isBig ? 1 : 0,
+                        InteriorKey = isCabin ? $"Cabin_{idx}" : $"Shed_{idx}",
+                        MapPath = !string.IsNullOrWhiteSpace(interiorLoc.mapPath?.Value) ? interiorLoc.mapPath.Value : fallbackMap,
+                        UpgradeLevel = upgradeLevel,
                         SourceBuildingTileX = b.tileX.Value,
                         SourceBuildingTileY = b.tileY.Value,
                         FreeDecor = _freeDecor.GetPlacementsForLocationKey(decorKey)
                     };
 
-                    CopyDecoratableContents(shedLoc, snap);
+                    if (interiorLoc is FarmHouse cabinHouse)
+                        CaptureFarmHouseStructuralState(cabinHouse, snap);
+
+                    CopyDecoratableContents(interiorLoc, snap);
                     target.Add(snap);
                     idx++;
                 }
                 catch (Exception ex)
                 {
-                    _monitor.Log($"[ValleyDreams] Could not export Shed interior at ({b.tileX.Value},{b.tileY.Value}): {ex.Message}", LogLevel.Warn);
+                    _monitor.Log($"[ValleyDreams] Could not export interior '{b.buildingType?.Value}' at ({b.tileX.Value},{b.tileY.Value}): {ex.Message}", LogLevel.Warn);
                 }
             }
         }
@@ -490,6 +575,61 @@ namespace ValleyDreams.Services
             {
                 if (!string.IsNullOrWhiteSpace(fl.Key) && !string.IsNullOrWhiteSpace(fl.Value))
                     snap.Floors[fl.Key] = fl.Value;
+            }
+
+            try
+            {
+#pragma warning disable CS0618
+                List<Rectangle>? walls = loc.getWalls();
+#pragma warning restore CS0618
+                if (walls != null)
+                {
+                    for (int i = 0; i < walls.Count; i++)
+                    {
+                        Rectangle r = walls[i];
+                        snap.WallAreas[$"Wall_{i}"] = new DreamRectDto
+                        {
+                            X = r.X,
+                            Y = r.Y,
+                            Width = r.Width,
+                            Height = r.Height
+                        };
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                List<Rectangle>? floors = loc.getFloors();
+                if (floors != null)
+                {
+                    for (int i = 0; i < floors.Count; i++)
+                    {
+                        Rectangle r = floors[i];
+                        snap.FloorAreas[$"Floor_{i}"] = new DreamRectDto
+                        {
+                            X = r.X,
+                            Y = r.Y,
+                            Width = r.Width,
+                            Height = r.Height
+                        };
+                    }
+                }
+            }
+            catch { }
+
+            foreach (KeyValuePair<Vector2, TerrainFeature> pair in loc.terrainFeatures.Pairs)
+            {
+                if (pair.Value is Flooring flooring)
+                {
+                    snap.Flooring.Add(new DreamFlooring
+                    {
+                        TileX = (int)pair.Key.X,
+                        TileY = (int)pair.Key.Y,
+                        WhichFloor = flooring.whichFloor.Value ?? "0"
+                    });
+                }
             }
 
             ReadFurniture(loc, snap.Furniture);
@@ -593,50 +733,116 @@ namespace ValleyDreams.Services
             return trimmed;
         }
 
+        public void ProcessPendingScreenshots()
+        {
+            if (_pendingScreenshotJobs.Count == 0)
+                return;
+
+            ulong nowTick = ModEntry.CurrentTick;
+            for (int i = _pendingScreenshotJobs.Count - 1; i >= 0; i--)
+            {
+                PendingScreenshotJob job = _pendingScreenshotJobs[i];
+                if (job.CaptureState.Completed)
+                {
+                    _pendingScreenshotJobs.RemoveAt(i);
+                    continue;
+                }
+
+                if (nowTick < job.NextPollTick && !job.CallbackFired)
+                    continue;
+
+                job.CallbackFired = false;
+                job.NextPollTick = nowTick + ScreenshotPollIntervalTicks;
+
+                if (CopyScreenshotIfFound(job.ReturnedPath, job.ScreenshotName, job.UniquePrefix, job.CaptureStartUtc, job.DestPreviewPath))
+                {
+                    job.CaptureState.Succeeded = true;
+                    job.CaptureState.Completed = true;
+                    _pendingScreenshotJobs.RemoveAt(i);
+
+                    DreamCardRenderer.ExportPostcardPng(job.DestPreviewPath, job.Snapshot, job.PostcardPath, _monitor);
+                    TryCreateZipPackage(job.OutputFolder, job.ZipPath);
+                    _onExportCompleted?.Invoke();
+                    continue;
+                }
+
+                if (nowTick - job.StartTick >= ScreenshotPollTimeoutTicks)
+                {
+                    job.CaptureState.Succeeded = false;
+                    job.CaptureState.Completed = true;
+                    _pendingScreenshotJobs.RemoveAt(i);
+                    _monitor.Log($"[ValleyDreams] Screenshot file '{job.ScreenshotName}.png' did not finish unlocking within {ScreenshotPollTimeoutTicks} ticks.", LogLevel.Warn);
+                }
+            }
+        }
+
         private bool TryCaptureFarmPreview(
-            string folderName,
+            string codeSuffix,
             string outputFolder,
             string zipPath,
             DreamFarmSnapshot snapshot,
-            string postcardPath)
+            string postcardPath,
+            ScreenshotCaptureState captureState)
         {
-            string screenshotName = $"vd_{folderName}";
+            string cleanSuffix = codeSuffix.StartsWith("vd_", StringComparison.OrdinalIgnoreCase)
+                ? codeSuffix.Substring(3)
+                : codeSuffix;
+            string uniquePrefix = $"vd_{cleanSuffix}_";
+            string screenshotName = $"{uniquePrefix}{DateTime.UtcNow:HHmmssfff}";
             string destPreviewPath = Path.Combine(outputFolder, "preview.png");
-            string? returnedPath = null;
+            DateTime captureStartUtc = DateTime.UtcNow.AddSeconds(-2);
+
+            var job = new PendingScreenshotJob
+            {
+                ScreenshotName = screenshotName,
+                UniquePrefix = uniquePrefix,
+                CaptureStartUtc = captureStartUtc,
+                DestPreviewPath = destPreviewPath,
+                OutputFolder = outputFolder,
+                ZipPath = zipPath,
+                PostcardPath = postcardPath,
+                Snapshot = snapshot,
+                CaptureState = captureState,
+                StartTick = ModEntry.CurrentTick,
+                NextPollTick = ModEntry.CurrentTick + ScreenshotPollIntervalTicks
+            };
 
             try
             {
-                returnedPath = Game1.game1.takeMapScreenshot(0.25f, screenshotName, () =>
+                job.ReturnedPath = Game1.game1.takeMapScreenshot(0.25f, screenshotName, () =>
                 {
-                    if (CopyScreenshotIfFound(returnedPath, screenshotName, destPreviewPath))
-                    {
-                        DreamCardRenderer.ExportPostcardPng(destPreviewPath, snapshot, postcardPath, _monitor);
-                        TryCreateZipPackage(outputFolder, zipPath);
-                        _onExportCompleted?.Invoke();
-                    }
+                    job.CallbackFired = true;
                 });
 
-                if (CopyScreenshotIfFound(returnedPath, screenshotName, destPreviewPath))
-                {
-                    DreamCardRenderer.ExportPostcardPng(destPreviewPath, snapshot, postcardPath, _monitor);
-                    TryCreateZipPackage(outputFolder, zipPath);
-                }
-
+                // SDV 1.6.15 saves the map screenshot asynchronously and keeps the file handle locked briefly.
+                // Poll non-blockingly in ProcessPendingScreenshots() until the PNG is unlocked and IEND-complete.
+                _pendingScreenshotJobs.Add(job);
                 return true;
             }
             catch (Exception ex)
             {
+                captureState.Succeeded = false;
+                captureState.Completed = true;
                 _monitor.Log($"[ValleyDreams] Automatic map screenshot failed: {ex.Message}", LogLevel.Warn);
                 return false;
             }
         }
 
-        private bool CopyScreenshotIfFound(string? returnedPath, string screenshotName, string destPreviewPath)
+        private bool CopyScreenshotIfFound(
+            string? returnedPath,
+            string screenshotName,
+            string uniquePrefix,
+            DateTime captureStartUtc,
+            string destPreviewPath)
         {
             try
             {
                 if (File.Exists(destPreviewPath))
-                    return true;
+                {
+                    byte[] existing = File.ReadAllBytes(destPreviewPath);
+                    if (DreamCatalogService.IsCompletePng(existing))
+                        return true;
+                }
 
                 string appDataScreenshots = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -653,15 +859,48 @@ namespace ValleyDreams.Services
 
                 candidates.Add(Path.Combine(appDataScreenshots, $"{screenshotName}.png"));
 
-                foreach (string candidate in candidates)
+                if (Directory.Exists(appDataScreenshots))
                 {
-                    if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+                    try
                     {
-                        File.Copy(candidate, destPreviewPath, overwrite: true);
-                        _monitor.Log($"[ValleyDreams] Saved preview screenshot to: {destPreviewPath}", LogLevel.Info);
-                        return true;
+                        string[] recentMatches = Directory.GetFiles(appDataScreenshots, $"{uniquePrefix}*.png");
+                        Array.Sort(recentMatches, (a, b) => File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)));
+                        foreach (string match in recentMatches)
+                        {
+                            if (File.GetLastWriteTimeUtc(match) >= captureStartUtc)
+                                candidates.Add(match);
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore directory scan errors
                     }
                 }
+
+                foreach (string candidate in candidates)
+                {
+                    if (string.IsNullOrWhiteSpace(candidate) || !File.Exists(candidate))
+                        continue;
+
+                    byte[]? bytes = TryReadUnlockedFileBytes(candidate);
+                    if (bytes == null || !DreamCatalogService.IsCompletePng(bytes))
+                        continue;
+
+                    // Atomic write via temp file so preview.png is never observed partially written or locked
+                    string tempPath = destPreviewPath + ".tmp";
+                    File.WriteAllBytes(tempPath, bytes);
+                    File.Move(tempPath, destPreviewPath, overwrite: true);
+                    _monitor.Log($"[ValleyDreams] Saved preview screenshot ({bytes.Length} B) to: {destPreviewPath}", LogLevel.Info);
+
+                    // Clean up temporary vd_*.png screenshot from %AppData%\StardewValley\Screenshots
+                    TryDeleteTempAppDataScreenshot(appDataScreenshots, candidate);
+                    return true;
+                }
+            }
+            catch (IOException ex)
+            {
+                // Expected transiently while Stardew Valley finishes flushing and closing the PNG stream
+                _monitor.Log($"[ValleyDreams] Screenshot still flushing, will retry: {ex.Message}", LogLevel.Trace);
             }
             catch (Exception ex)
             {
@@ -669,6 +908,64 @@ namespace ValleyDreams.Services
             }
 
             return false;
+        }
+
+        private void TryDeleteTempAppDataScreenshot(string screenshotsRoot, string candidatePath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(screenshotsRoot) || string.IsNullOrWhiteSpace(candidatePath))
+                    return;
+
+                string fileName = Path.GetFileName(candidatePath);
+                if (!fileName.StartsWith("vd_", StringComparison.OrdinalIgnoreCase) ||
+                    !fileName.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                string rootFull = Path.GetFullPath(screenshotsRoot)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                string targetFull = Path.GetFullPath(candidatePath);
+
+                if (targetFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) && File.Exists(targetFull))
+                {
+                    File.Delete(targetFull);
+                    _monitor.Log($"[ValleyDreams] Cleaned temporary screenshot: {fileName}", LogLevel.Trace);
+                }
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not clean temporary screenshot '{candidatePath}': {ex.Message}", LogLevel.Trace);
+            }
+        }
+
+        private static byte[]? TryReadUnlockedFileBytes(string path)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (fs.Length < 33)
+                    return null;
+
+                var buffer = new byte[fs.Length];
+                int offset = 0;
+                while (offset < buffer.Length)
+                {
+                    int read = fs.Read(buffer, offset, buffer.Length - offset);
+                    if (read <= 0)
+                        break;
+                    offset += read;
+                }
+
+                return offset == buffer.Length ? buffer : null;
+            }
+            catch (IOException)
+            {
+                // Still open for writing by Stardew Valley's async screenshot encoder; caller will retry cleanly
+                return null;
+            }
         }
 
         private void TryCreateZipPackage(string sourceFolder, string zipPath)
@@ -742,14 +1039,42 @@ namespace ValleyDreams.Services
                 if (obj == null || string.IsNullOrWhiteSpace(obj.QualifiedItemId))
                     continue;
 
-                target.Add(new DreamObject
+                var dto = new DreamObject
                 {
                     QualifiedItemId = obj.QualifiedItemId,
                     TileX = (int)pair.Key.X,
                     TileY = (int)pair.Key.Y,
                     Flipped = obj.Flipped,
                     IsBigCraftable = obj.bigCraftable.Value
-                });
+                };
+
+                if (obj is Chest chest)
+                {
+                    Color c = chest.playerChoiceColor.Value;
+                    if (c.A > 0 && !(c.R == 0 && c.G == 0 && c.B == 0))
+                        dto.ChestColorHex = DreamHostAppearance.ColorToHex(c);
+                }
+                else if (obj is Sign sign && sign.displayItem?.Value != null && !string.IsNullOrWhiteSpace(sign.displayItem.Value.QualifiedItemId))
+                {
+                    dto.SignDisplayItemId = sign.displayItem.Value.QualifiedItemId;
+                }
+                else if (obj is IndoorPot pot && pot.hoeDirt?.Value != null)
+                {
+                    HoeDirt dirt = pot.hoeDirt.Value;
+                    dto.PotWatered = dirt.state.Value == HoeDirt.watered;
+                    if (dirt.crop != null && !string.IsNullOrWhiteSpace(dirt.crop.netSeedIndex.Value))
+                    {
+                        dto.PotCropSeedId = dirt.crop.netSeedIndex.Value;
+                        dto.PotCropPhase = dirt.crop.currentPhase.Value;
+                        dto.PotCropFullyGrown = dirt.crop.fullyGrown.Value;
+                    }
+                }
+                else if (obj.heldObject?.Value != null && !string.IsNullOrWhiteSpace(obj.heldObject.Value.QualifiedItemId))
+                {
+                    dto.HeldObjectQualifiedId = obj.heldObject.Value.QualifiedItemId;
+                }
+
+                target.Add(dto);
             }
         }
 
@@ -829,13 +1154,34 @@ namespace ValleyDreams.Services
                     continue;
 
                 string? heldId = furn.heldObject?.Value?.QualifiedItemId;
+                int heldRotation = furn.heldObject?.Value is Furniture heldFurn
+                    ? heldFurn.currentRotation.Value
+                    : 0;
+
+                List<string>? tankItemIds = null;
+                if (furn is FishTankFurniture tank && tank.heldItems != null && tank.heldItems.Count > 0)
+                {
+                    tankItemIds = new List<string>();
+                    foreach (Item? item in tank.heldItems)
+                    {
+                        if (item != null && !string.IsNullOrWhiteSpace(item.QualifiedItemId))
+                            tankItemIds.Add(item.QualifiedItemId);
+                    }
+
+                    if (tankItemIds.Count == 0)
+                        tankItemIds = null;
+                }
+
                 target.Add(new DreamFurniture
                 {
                     QualifiedItemId = furn.QualifiedItemId,
                     TileX = (int)furn.TileLocation.X,
                     TileY = (int)furn.TileLocation.Y,
                     CurrentRotation = furn.currentRotation.Value,
-                    HeldObjectQualifiedId = string.IsNullOrWhiteSpace(heldId) ? null : heldId
+                    HeldObjectQualifiedId = string.IsNullOrWhiteSpace(heldId) ? null : heldId,
+                    HeldObjectRotation = heldRotation,
+                    IsOn = furn.IsOn,
+                    HeldItemIds = tankItemIds
                 });
             }
         }

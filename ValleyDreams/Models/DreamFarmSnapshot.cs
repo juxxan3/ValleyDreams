@@ -61,6 +61,17 @@ namespace ValleyDreams.Models
         public DreamHostAppearance? HostAppearance { get; set; }
     }
 
+    public sealed class DreamRectDto
+    {
+        public int X { get; set; }
+
+        public int Y { get; set; }
+
+        public int Width { get; set; }
+
+        public int Height { get; set; }
+    }
+
     public sealed class DreamInteriorSnapshot
     {
         public string InteriorKey { get; set; } = "FarmHouse";
@@ -77,11 +88,27 @@ namespace ValleyDreams.Models
 
         public Dictionary<string, string> Floors { get; set; } = new();
 
+        public Dictionary<string, DreamRectDto> WallAreas { get; set; } = new();
+
+        public Dictionary<string, DreamRectDto> FloorAreas { get; set; } = new();
+
         public List<DreamFurniture> Furniture { get; set; } = new();
 
         public List<DreamObject> Objects { get; set; } = new();
 
+        public List<DreamFlooring> Flooring { get; set; } = new();
+
         public List<FreeDecorPlacement> FreeDecor { get; set; } = new();
+
+        public List<string> AppliedRenovations { get; set; } = new();
+
+        public string? SpouseName { get; set; }
+
+        public int SpouseRoomCornerX { get; set; }
+
+        public int SpouseRoomCornerY { get; set; }
+
+        public int CribStyle { get; set; } = 1;
     }
 
     public sealed class DreamPaintChannel
@@ -121,6 +148,20 @@ namespace ValleyDreams.Models
         public bool Flipped { get; set; }
 
         public bool IsBigCraftable { get; set; }
+
+        public string? ChestColorHex { get; set; }
+
+        public string? SignDisplayItemId { get; set; }
+
+        public string? HeldObjectQualifiedId { get; set; }
+
+        public string? PotCropSeedId { get; set; }
+
+        public int PotCropPhase { get; set; }
+
+        public bool PotCropFullyGrown { get; set; }
+
+        public bool PotWatered { get; set; }
     }
 
     public sealed class DreamFlooring
@@ -182,6 +223,12 @@ namespace ValleyDreams.Models
         public int CurrentRotation { get; set; }
 
         public string? HeldObjectQualifiedId { get; set; }
+
+        public int HeldObjectRotation { get; set; }
+
+        public bool IsOn { get; set; }
+
+        public List<string>? HeldItemIds { get; set; }
     }
 
     public sealed class DreamGrass

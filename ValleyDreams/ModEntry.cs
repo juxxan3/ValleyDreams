@@ -40,6 +40,8 @@ namespace ValleyDreams
             public string MusicTrackId { get; init; } = "auto";
             public string HostArchetype { get; init; } = "BrightSocial";
             public string HostTourLine { get; init; } = string.Empty;
+            public bool ArrivedOnFarm { get; set; }
+            public ulong ReadyAfterTick { get; set; }
         }
 
         public override void Entry(IModHelper helper)
@@ -68,9 +70,14 @@ namespace ValleyDreams
             _tourManager = new DreamTourManager(helper, Monitor, () => _config, _catalog, _hostCompanion, OpenAlbumMenu);
             _freeDecorRenderer = new FreeDecorRenderer(helper, _freeDecorService, _tourManager);
             _submissionClient = new DreamSubmissionClient(helper, Monitor, () => _config, _catalog, _exporter);
+            _submissionClient.SetActiveTourCodeProvider(() => _tourManager.IsInAnyTourLocation ? _tourManager.ActiveEntry?.Snapshot?.DreamCode : null);
             _tourManager.SetCloudReportHandlers(
                 code => _submissionClient.ReportDreamAsync(code),
                 code => _submissionClient.HasReportedInSession(code));
+            _tourManager.SetCloudCommunityHandlers(
+                (code, cb) => _submissionClient.ToggleHeartAsync(code, cb),
+                (code, cb) => _submissionClient.ToggleWeeklyVoteAsync(code, cb),
+                (code, kudosType, cb) => _submissionClient.SendKudosAsync(code, kudosType, cb));
             _deletionService = new DreamDeletionService(helper, Monitor, _catalog, _tourManager, _submissionClient);
             _busStopPost = new BusStopTourPostService(helper, () => _config, OpenAlbumMenu);
 
@@ -110,7 +117,32 @@ namespace ValleyDreams
         {
             CurrentTick++;
             _tourManager.OnUpdateTicked();
+            _exporter.ProcessPendingScreenshots();
             _submissionClient.ProcessPendingToasts();
+
+            if (_pendingFarmSubmit != null &&
+                _pendingFarmSubmit.ArrivedOnFarm &&
+                Context.IsWorldReady &&
+                Game1.currentLocation is Farm &&
+                !Game1.isWarping &&
+                !Game1.fadeToBlack &&
+                Context.IsPlayerFree &&
+                CurrentTick >= _pendingFarmSubmit.ReadyAfterTick)
+            {
+                PendingFarmSubmit pending = _pendingFarmSubmit;
+                _pendingFarmSubmit = null;
+
+                _submissionClient.SubmitCurrentFarm(
+                    pending.Author,
+                    pending.Message,
+                    pending.DreamCode,
+                    pending.ThemeId,
+                    pending.StampId,
+                    pending.Tags,
+                    pending.MusicTrackId,
+                    pending.HostArchetype,
+                    pending.HostTourLine);
+            }
         }
 
         private void OnSaving(object? sender, SavingEventArgs e)
@@ -141,19 +173,9 @@ namespace ValleyDreams
 
             if (_pendingFarmSubmit != null && e.NewLocation is Farm)
             {
-                PendingFarmSubmit pending = _pendingFarmSubmit;
-                _pendingFarmSubmit = null;
-
-                _submissionClient.SubmitCurrentFarm(
-                    pending.Author,
-                    pending.Message,
-                    pending.DreamCode,
-                    pending.ThemeId,
-                    pending.StampId,
-                    pending.Tags,
-                    pending.MusicTrackId,
-                    pending.HostArchetype,
-                    pending.HostTourLine);
+                // Wait ~20 ticks after warp fade finishes so takeMapScreenshot captures a crisp, settled frame
+                _pendingFarmSubmit.ArrivedOnFarm = true;
+                _pendingFarmSubmit.ReadyAfterTick = CurrentTick + 20;
             }
         }
 
@@ -211,6 +233,9 @@ namespace ValleyDreams
         {
             _busStopPost.OnRenderedWorld(e.SpriteBatch);
             _tourManager.OnRenderedWorld(e.SpriteBatch);
+            _freeDecorRenderer.OnRenderedWorld(e.SpriteBatch);
+            if (_tourManager.IsInAnyTourLocation)
+                _hostCompanion.OnRenderedWorld(e.SpriteBatch, _tourManager.IsPhotoMode);
         }
 
         private void OnRenderedHud(object? sender, RenderedHudEventArgs e)
@@ -614,7 +639,7 @@ namespace ValleyDreams
 
         private void HandleStatusCommand(string command, string[] args)
         {
-            Monitor.Log("=== Valley Dreams v1.0.0 Status ===", LogLevel.Info);
+            Monitor.Log("=== Valley Dreams v1.1.0 Status ===", LogLevel.Info);
             bool hasBound = _catalog.HasActiveBoundDreamForCurrentSave(out string boundCode);
             Monitor.Log($"My Dream Code      : {_catalog.EnsureMyDreamCode()} (SaveBound={(hasBound ? boundCode : "none")}, theme={_catalog.Prefs.MyCardThemeId}, music={_catalog.Prefs.MyMusicTrackId}, host={_catalog.Prefs.MyHostArchetype})", LogLevel.Info);
             Monitor.Log($"Cloud Endpoint     : {(_submissionClient.IsCloudOnlineEnabled ? _config.SubmissionEndpointUrl : "Offline/Disabled")} (CacheMax={_config.CloudCacheMaxEntries})", LogLevel.Info);
@@ -622,7 +647,7 @@ namespace ValleyDreams
             Monitor.Log($"Content Packs      : {_catalog.ContentPackCount}", LogLevel.Info);
             Monitor.Log($"Valley Buddies Mod : {(_hostCompanion.HasValleyBuddiesInstalled ? "Detected" : "Autonomous Mode")}", LogLevel.Info);
             Monitor.Log($"In Tour            : {_tourManager.IsInAnyTourLocation} (loc={Game1.currentLocation?.Name ?? "none"}, hostFollowing={_hostCompanion.IsFollowing})", LogLevel.Info);
-            Monitor.Log($"Return Post Tile   : ({DreamTourManager.ReturnPostTile.X}, {DreamTourManager.ReturnPostTile.Y})", LogLevel.Info);
+            Monitor.Log($"Return Post Tile   : ({_tourManager.ActiveReturnPostTile.X}, {_tourManager.ActiveReturnPostTile.Y})", LogLevel.Info);
             Monitor.Log($"BusStop Mailbox    : ({_config.BusStopPostTileX}, {_config.BusStopPostTileY})", LogLevel.Info);
             Monitor.Log($"Free Decor Mode    : Active={_freeDecorService.IsActive}, Eraser={_freeDecorService.IsEraserMode}, Economy={_config.FreeDecorEconomyMode}", LogLevel.Info);
 

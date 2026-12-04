@@ -125,9 +125,16 @@ namespace ValleyDreams.UI
             _searchBox.Width = width - 56;
 
             int pageY = yPositionOnScreen + height - 54;
-            int pageBtnW = 120;
-            _prevPageBounds = new Rectangle(xPositionOnScreen + width / 2 - 110 - pageBtnW, pageY, pageBtnW, 38);
-            _nextPageBounds = new Rectangle(xPositionOnScreen + width / 2 + 110, pageY, pageBtnW, 38);
+            string prevLabel = _helper.Translation.Get("album.prev").ToString();
+            string nextLabel = _helper.Translation.Get("album.next").ToString();
+            string pageSample = _helper.Translation.Get("album.page", new { current = 99, total = 99 }).ToString();
+            int prevBtnW = Math.Max(110, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, prevLabel, hasIcon: true, height: 38, horizontalPad: 24));
+            int nextBtnW = Math.Max(110, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, nextLabel, hasIcon: true, height: 38, horizontalPad: 24));
+            int centerGap = Math.Max(130, (int)Math.Ceiling(Game1.smallFont.MeasureString(pageSample).X) + 32);
+            int totalPageW = prevBtnW + centerGap + nextBtnW;
+            int pageStartX = xPositionOnScreen + (width - totalPageW) / 2;
+            _prevPageBounds = new Rectangle(pageStartX, pageY, prevBtnW, 38);
+            _nextPageBounds = new Rectangle(pageStartX + prevBtnW + centerGap, pageY, nextBtnW, 38);
 
             RebuildRows();
         }
@@ -141,7 +148,7 @@ namespace ValleyDreams.UI
             int listW = width - 56;
             int listH = _prevPageBounds.Y - listY - 12;
 
-            const int rowH = 54;
+            const int rowH = 68;
             const int gap = 7;
 
             _rowsPerPage = Math.Max(3, (listH + gap) / (rowH + gap));
@@ -158,10 +165,10 @@ namespace ValleyDreams.UI
 
                 int y = listY + i * (rowH + gap);
                 var rowRect = new Rectangle(listX, y, listW, rowH);
-                int delW = 118;
-                int locW = 128;
-                var delRect = new Rectangle(rowRect.Right - 10 - delW, y + 8, delW, rowH - 16);
-                var locRect = new Rectangle(delRect.X - 10 - locW, y + 8, locW, rowH - 16);
+                int delW = 128;
+                int locW = 138;
+                var delRect = new Rectangle(rowRect.Right - 10 - delW, y + 10, delW, rowH - 20);
+                var locRect = new Rectangle(delRect.X - 10 - locW, y + 10, locW, rowH - 20);
 
                 _rows.Add(new RowLayout
                 {
@@ -345,8 +352,8 @@ namespace ValleyDreams.UI
             {
                 DreamUiTheme.DrawEllipsisText(
                     b, Game1.smallFont, _helper.Translation.Get("decor.inspector.search"),
-                    new Vector2(_searchBox.X + 12, _searchBox.Y + 12),
-                    _searchBox.Width - 24, DreamUiTheme.InkSecondary, scale: 0.84f);
+                    new Vector2(_searchBox.X + 12, _searchBox.Y + 10),
+                    _searchBox.Width - 24, DreamUiTheme.InkSecondary, scale: 1f);
             }
 
             int mx = Game1.getMouseX(ui_scale: true);
@@ -391,44 +398,49 @@ namespace ValleyDreams.UI
                     int infoX = iconSlot.Right + 12;
                     int maxInfoW = Math.Max(120, row.LocateBtnBounds.X - infoX - 10);
 
-                    DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, row.DisplayName, new Vector2(infoX, r.Y + 5), maxInfoW, DreamUiTheme.InkPrimary, scale: 0.88f);
+                    DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, row.DisplayName, new Vector2(infoX, r.Y + 5), maxInfoW, DreamUiTheme.InkPrimary, scale: 1f);
 
-                    // Colored layer pill + coordinates
-                    int badgeW = (int)(Game1.smallFont.MeasureString(layerLabel).X * 0.72f) + 14;
-                    var badgeRect = new Rectangle(infoX, r.Y + 30, badgeW, 19);
+                    // Colored layer pill + coordinates (crisp 1.0f with clean vertical breathing room)
+                    Vector2 lsz = Game1.smallFont.MeasureString(layerLabel);
+                    int badgeW = (int)Math.Ceiling(lsz.X) + 16;
+                    var badgeRect = new Rectangle(infoX, r.Y + 34, badgeW, 28);
                     b.Draw(Game1.staminaRect, badgeRect, isGround ? DreamUiTheme.GreenAction : new Color(184, 118, 36));
-                    b.DrawString(Game1.smallFont, layerLabel, new Vector2(badgeRect.X + 7, badgeRect.Y + 1), Color.White, 0f, Vector2.Zero, 0.72f, SpriteEffects.None, 0f);
+                    DreamUiTheme.DrawCrispText(b, Game1.smallFont, layerLabel, new Vector2(badgeRect.X + 8, badgeRect.Y + (badgeRect.Height - lsz.Y) / 2f), Color.White, darkShadowForLightText: true);
 
                     string coords = $"({tileX}, {tileY}) · {row.Placement.Scale:0.##}x";
                     DreamUiTheme.DrawEllipsisText(
                         b, Game1.smallFont, coords,
-                        new Vector2(badgeRect.Right + 10, r.Y + 30),
+                        new Vector2(badgeRect.Right + 10, r.Y + 35),
                         Math.Max(60, row.LocateBtnBounds.X - badgeRect.Right - 16),
-                        DreamUiTheme.InkSecondary, scale: 0.76f);
+                        DreamUiTheme.InkSecondary, scale: 1f);
 
                     DreamUiTheme.DrawStyledButton(
                         b, row.LocateBtnBounds, locText, Game1.smallFont, ButtonStyle.Primary,
-                        row.LocateBtnBounds.Contains(mx, my), icon: DreamIconKind.Target, textScale: 0.78f);
+                        row.LocateBtnBounds.Contains(mx, my), icon: DreamIconKind.Target, textScale: 1f);
 
                     DreamUiTheme.DrawStyledButton(
                         b, row.DeleteBtnBounds, delText, Game1.smallFont, ButtonStyle.Danger,
-                        row.DeleteBtnBounds.Contains(mx, my), icon: DreamIconKind.Trash, textScale: 0.78f);
+                        row.DeleteBtnBounds.Contains(mx, my), icon: DreamIconKind.Trash, textScale: 1f);
                 }
             }
 
             DreamUiTheme.DrawStyledButton(
-                b, _prevPageBounds, "< " + _helper.Translation.Get("album.prev"),
+                b, _prevPageBounds, _helper.Translation.Get("album.prev"),
                 Game1.smallFont, ButtonStyle.Neutral, _currentPage > 0 && _prevPageBounds.Contains(mx, my),
-                isDisabled: _currentPage <= 0, textScale: 0.80f);
+                isDisabled: _currentPage <= 0, icon: DreamIconKind.ArrowLeft, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
-                b, _nextPageBounds, _helper.Translation.Get("album.next") + " >",
+                b, _nextPageBounds, _helper.Translation.Get("album.next"),
                 Game1.smallFont, ButtonStyle.Neutral, _currentPage < TotalPages - 1 && _nextPageBounds.Contains(mx, my),
-                isDisabled: _currentPage >= TotalPages - 1, textScale: 0.80f);
+                isDisabled: _currentPage >= TotalPages - 1, icon: DreamIconKind.ArrowRight, textScale: 1f, iconOnRight: true);
 
             string pageText = _helper.Translation.Get("album.page", new { current = _currentPage + 1, total = TotalPages });
-            Vector2 psz = Game1.smallFont.MeasureString(pageText) * 0.86f;
-            b.DrawString(Game1.smallFont, pageText, new Vector2(xPositionOnScreen + (width - psz.X) / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f), DreamUiTheme.InkPrimary, 0f, Vector2.Zero, 0.86f, SpriteEffects.None, 0f);
+            Vector2 psz = Game1.smallFont.MeasureString(pageText);
+            int midX = (_prevPageBounds.Right + _nextPageBounds.Left) / 2;
+            DreamUiTheme.DrawCrispText(
+                b, Game1.smallFont, pageText,
+                new Vector2(midX - psz.X / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f),
+                DreamUiTheme.InkPrimary);
 
             base.draw(b);
             drawMouse(b);

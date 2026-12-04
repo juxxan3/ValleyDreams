@@ -261,28 +261,22 @@ namespace ValleyDreams.UI
             else
             {
                 b.Draw(Game1.staminaRect, bounds, Color.Lerp(palette.Background, palette.OuterFrame, 0.22f));
-                var textBounds = new Rectangle(bounds.X + 10, bounds.Y + Math.Max(10, bounds.Height / 2 - 22), bounds.Width - 20, bounds.Height - 20);
-                DreamUiTheme.DrawWrappedText(b, Game1.smallFont, noPreviewText, textBounds, palette.BodyColor, maxLines: 3, scale: 0.78f);
+                var textBounds = new Rectangle(bounds.X + 10, bounds.Y + Math.Max(10, bounds.Height / 2 - 26), bounds.Width - 20, bounds.Height - 20);
+                DreamUiTheme.DrawWrappedText(b, Game1.smallFont, noPreviewText, textBounds, palette.BodyColor, maxLines: 3, scale: 1f);
             }
         }
 
-        public static void DrawCodePlaque(SpriteBatch b, Rectangle bounds, string dreamCode, DreamCardThemePalette palette, float scale = 0.80f)
+        public static void DrawCodePlaque(SpriteBatch b, Rectangle bounds, string dreamCode, DreamCardThemePalette palette, float scale = 1f)
         {
+            float effectiveScale = Math.Max(1f, scale);
             b.Draw(Game1.staminaRect, new Rectangle(bounds.X - 1, bounds.Y - 1, bounds.Width + 2, bounds.Height + 2), palette.OuterFrame);
             b.Draw(Game1.staminaRect, bounds, palette.CodeRibbonBg);
 
-            string fitted = TrimText(Game1.smallFont, dreamCode, (int)((bounds.Width - 10) / scale));
-            Vector2 sz = Game1.smallFont.MeasureString(fitted) * scale;
-            b.DrawString(
-                Game1.smallFont,
-                fitted,
-                new Vector2(bounds.X + (bounds.Width - sz.X) / 2f, bounds.Y + (bounds.Height - sz.Y) / 2f),
-                palette.CodeRibbonText,
-                0f,
-                Vector2.Zero,
-                scale,
-                SpriteEffects.None,
-                0f);
+            string fitted = TrimText(Game1.smallFont, dreamCode, (int)((bounds.Width - 10) / effectiveScale));
+            Vector2 sz = Game1.smallFont.MeasureString(fitted) * effectiveScale;
+            int tx = (int)Math.Round(bounds.X + (bounds.Width - sz.X) / 2f);
+            int ty = (int)Math.Round(bounds.Y + (bounds.Height - sz.Y) / 2f);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, fitted, new Vector2(tx, ty), palette.CodeRibbonText);
         }
 
         public static int DrawTagChips(
@@ -293,13 +287,14 @@ namespace ValleyDreams.UI
             IReadOnlyList<string>? tags,
             DreamCardThemePalette palette,
             Func<string, string> localizeTag,
-            float scale = 0.72f)
+            float scale = 1f)
         {
             if (tags == null || tags.Count == 0)
                 return 0;
 
+            float effectiveScale = Math.Max(1f, scale);
             int curX = startX;
-            int h = 21;
+            int h = 28;
             int drawn = 0;
 
             foreach (string tag in tags)
@@ -308,7 +303,8 @@ namespace ValleyDreams.UI
                     break;
 
                 string label = "#" + localizeTag(tag);
-                int chipW = (int)(Game1.smallFont.MeasureString(label).X * scale) + 12;
+                Vector2 sz = Game1.smallFont.MeasureString(label) * effectiveScale;
+                int chipW = (int)Math.Ceiling(sz.X) + 14;
                 if (curX + chipW > startX + maxWidth)
                     break;
 
@@ -316,17 +312,9 @@ namespace ValleyDreams.UI
                 b.Draw(Game1.staminaRect, new Rectangle(rect.X - 1, rect.Y - 1, rect.Width + 2, rect.Height + 2), palette.InnerBorder * 0.8f);
                 b.Draw(Game1.staminaRect, rect, palette.TagBg);
 
-                Vector2 sz = Game1.smallFont.MeasureString(label) * scale;
-                b.DrawString(
-                    Game1.smallFont,
-                    label,
-                    new Vector2(rect.X + (rect.Width - sz.X) / 2f, rect.Y + (rect.Height - sz.Y) / 2f),
-                    palette.TagText,
-                    0f,
-                    Vector2.Zero,
-                    scale,
-                    SpriteEffects.None,
-                    0f);
+                int tx = (int)Math.Round(rect.X + (rect.Width - sz.X) / 2f);
+                int ty = (int)Math.Round(rect.Y + (rect.Height - sz.Y) / 2f);
+                DreamUiTheme.DrawCrispText(b, Game1.smallFont, label, new Vector2(tx, ty), palette.TagText);
 
                 curX += chipW + 6;
                 drawn++;

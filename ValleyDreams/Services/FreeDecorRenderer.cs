@@ -78,23 +78,33 @@ namespace ValleyDreams.Services
             }
         }
 
+        public void OnRenderedWorld(SpriteBatch b)
+        {
+            if (!Context.IsWorldReady || Game1.currentLocation == null)
+                return;
+
+            if (!_decorService.IsActive || !_decorService.IsEraserMode || Game1.activeClickableMenu != null)
+                return;
+
+            FreeDecorPlacement? hovered = _decorService.FindHoveredPlacement(Game1.currentLocation);
+            if (hovered == null)
+                return;
+
+            ParsedItemData data = ItemRegistry.GetDataOrErrorItem(hovered.QualifiedItemId);
+            string name = data?.DisplayName ?? hovered.QualifiedItemId;
+            string label = _helper.Translation.Get("decor.eraser.hover_label", new { name });
+
+            Vector2 local = Game1.GlobalToLocal(Game1.viewport, new Vector2(hovered.WorldX, hovered.WorldY - hovered.ElevationPx - 36f));
+            DrawWorldFloatingTag(b, local, label, new Color(188, 42, 38), Color.White);
+        }
+
         private void DrawEditingOverlay(SpriteBatch b)
         {
             EnsureShadowTexture();
 
             if (_decorService.IsEraserMode)
             {
-                // Eraser mode: hide placement ghost; show floating delete tooltip on hovered item
-                FreeDecorPlacement? hovered = _decorService.FindHoveredPlacement(Game1.currentLocation);
-                if (hovered != null)
-                {
-                    ParsedItemData data = ItemRegistry.GetDataOrErrorItem(hovered.QualifiedItemId);
-                    string name = data?.DisplayName ?? hovered.QualifiedItemId;
-                    string label = _helper.Translation.Get("decor.eraser.hover_label", new { name });
-
-                    Vector2 local = Game1.GlobalToLocal(Game1.viewport, new Vector2(hovered.WorldX, hovered.WorldY - hovered.ElevationPx - 36f));
-                    DrawWorldFloatingTag(b, local, label, new Color(188, 42, 38), Color.White);
-                }
+                // Eraser hover label is drawn in OnRenderedWorld (Deferred, scale 1.0f) to prevent Z-fighting
                 return;
             }
 
@@ -114,9 +124,9 @@ namespace ValleyDreams.Services
 
             Vector2 localGhost = Game1.GlobalToLocal(Game1.viewport, new Vector2(ghost.WorldX, ghost.WorldY - ghost.ElevationPx));
             int boxSize = (int)(48f * ghost.Scale);
-            Rectangle frame = new((int)(localGhost.X - boxSize / 2f), (int)(localGhost.Y - boxSize / 2f), boxSize, boxSize);
+            Rectangle frame = new((int)MathF.Round(localGhost.X - boxSize / 2f), (int)MathF.Round(localGhost.Y - boxSize / 2f), boxSize, boxSize);
             Color reticle = new Color(62, 218, 214) * 0.78f;
-            DrawOutline(b, frame, reticle, 2);
+            DrawOutline(b, frame, reticle, 2, 0.955f);
         }
 
         private void DrawSinglePlacement(SpriteBatch b, FreeDecorPlacement p, float alpha, bool highlightRed, bool highlightGold)
@@ -141,16 +151,17 @@ namespace ValleyDreams.Services
             {
                 float pulse = (float)(0.5 + 0.5 * Math.Sin(ModEntry.CurrentTick * 0.16));
                 int haloSize = (int)(58 + 16 * pulse);
-                Rectangle haloRect = new((int)(localPos.X - haloSize / 2f), (int)(localPos.Y - haloSize / 2f), haloSize, haloSize);
-                b.Draw(Game1.staminaRect, haloRect, new Color(255, 218, 72) * (0.28f + 0.24f * pulse));
-                DrawOutline(b, haloRect, new Color(255, 234, 112), 3);
+                Rectangle haloRect = new((int)MathF.Round(localPos.X - haloSize / 2f), (int)MathF.Round(localPos.Y - haloSize / 2f), haloSize, haloSize);
+                b.Draw(Game1.staminaRect, haloRect, null, new Color(255, 218, 72) * (0.28f + 0.24f * pulse), 0f, Vector2.Zero, SpriteEffects.None, 0.945f);
+                DrawOutline(b, haloRect, new Color(255, 234, 112), 3, 0.955f);
 
                 // Bouncing golden pointer chevron above item
                 int bob = (int)(Math.Sin(ModEntry.CurrentTick * 0.18) * 6);
-                int arrowY = (int)localPos.Y - 46 + bob;
-                b.Draw(Game1.staminaRect, new Rectangle((int)localPos.X - 10, arrowY, 20, 6), new Color(255, 224, 82));
-                b.Draw(Game1.staminaRect, new Rectangle((int)localPos.X - 6, arrowY + 6, 12, 5), new Color(255, 224, 82));
-                b.Draw(Game1.staminaRect, new Rectangle((int)localPos.X - 2, arrowY + 11, 4, 5), new Color(255, 224, 82));
+                int arrowY = (int)MathF.Round(localPos.Y) - 46 + bob;
+                int lx = (int)MathF.Round(localPos.X);
+                b.Draw(Game1.staminaRect, new Rectangle(lx - 10, arrowY, 20, 6), null, new Color(255, 224, 82), 0f, Vector2.Zero, SpriteEffects.None, 0.955f);
+                b.Draw(Game1.staminaRect, new Rectangle(lx - 6, arrowY + 6, 12, 5), null, new Color(255, 224, 82), 0f, Vector2.Zero, SpriteEffects.None, 0.955f);
+                b.Draw(Game1.staminaRect, new Rectangle(lx - 2, arrowY + 11, 4, 5), null, new Color(255, 224, 82), 0f, Vector2.Zero, SpriteEffects.None, 0.955f);
             }
 
             if (_shadowOvalTexture != null && !_shadowOvalTexture.IsDisposed)
@@ -158,11 +169,11 @@ namespace ValleyDreams.Services
                 int shW = (int)(38f * scale);
                 int shH = (int)(14f * scale);
                 Rectangle shadowRect = new(
-                    (int)(localPos.X - shW / 2f),
-                    (int)(localPos.Y + (14f * scale)),
+                    (int)MathF.Round(localPos.X - shW / 2f),
+                    (int)MathF.Round(localPos.Y + (14f * scale)),
                     shW,
                     shH);
-                b.Draw(_shadowOvalTexture, shadowRect, Color.Black * (0.25f * alpha));
+                b.Draw(_shadowOvalTexture, shadowRect, null, Color.Black * (0.25f * alpha), 0f, Vector2.Zero, SpriteEffects.None, 0.945f);
             }
 
             Vector2 origin = new(src.Width / 2f, src.Height / 2f);
@@ -170,7 +181,7 @@ namespace ValleyDreams.Services
 
             b.Draw(
                 tex,
-                localPos,
+                new Vector2(MathF.Round(localPos.X), MathF.Round(localPos.Y)),
                 src,
                 (highlightRed ? new Color(255, 148, 148) : Color.White) * alpha,
                 0f,
@@ -182,33 +193,33 @@ namespace ValleyDreams.Services
             if (highlightRed)
             {
                 int box = (int)(50f * scale);
-                Rectangle r = new((int)(localPos.X - box / 2f), (int)(localPos.Y - box / 2f), box, box);
-                DrawOutline(b, r, new Color(242, 56, 52) * 0.96f, 3);
+                Rectangle r = new((int)MathF.Round(localPos.X - box / 2f), (int)MathF.Round(localPos.Y - box / 2f), box, box);
+                DrawOutline(b, r, new Color(242, 56, 52) * 0.96f, 3, 0.955f);
             }
         }
 
-        private static void DrawOutline(SpriteBatch b, Rectangle r, Color col, int t)
+        private static void DrawOutline(SpriteBatch b, Rectangle r, Color col, int t, float layerDepth)
         {
-            b.Draw(Game1.staminaRect, new Rectangle(r.X, r.Y, r.Width, t), col);
-            b.Draw(Game1.staminaRect, new Rectangle(r.X, r.Bottom - t, r.Width, t), col);
-            b.Draw(Game1.staminaRect, new Rectangle(r.X, r.Y, t, r.Height), col);
-            b.Draw(Game1.staminaRect, new Rectangle(r.Right - t, r.Y, t, r.Height), col);
+            b.Draw(Game1.staminaRect, new Rectangle(r.X, r.Y, r.Width, t), null, col, 0f, Vector2.Zero, SpriteEffects.None, layerDepth);
+            b.Draw(Game1.staminaRect, new Rectangle(r.X, r.Bottom - t, r.Width, t), null, col, 0f, Vector2.Zero, SpriteEffects.None, layerDepth);
+            b.Draw(Game1.staminaRect, new Rectangle(r.X, r.Y, t, r.Height), null, col, 0f, Vector2.Zero, SpriteEffects.None, layerDepth);
+            b.Draw(Game1.staminaRect, new Rectangle(r.Right - t, r.Y, t, r.Height), null, col, 0f, Vector2.Zero, SpriteEffects.None, layerDepth);
         }
 
         private static void DrawWorldFloatingTag(SpriteBatch b, Vector2 centerTop, string label, Color bg, Color fg)
         {
-            const float sc = 0.80f;
-            Vector2 sz = Game1.smallFont.MeasureString(label) * sc;
-            int padX = 10;
-            int padY = 5;
-            int w = (int)sz.X + padX * 2;
-            int h = (int)sz.Y + padY * 2;
-            int x = (int)(centerTop.X - w / 2f);
-            int y = (int)(centerTop.Y - h);
+            Vector2 sz = Game1.smallFont.MeasureString(label);
+            int padX = 12;
+            int padY = 6;
+            int w = (int)Math.Ceiling(sz.X) + padX * 2;
+            int h = (int)Math.Ceiling(sz.Y) + padY * 2;
+            int x = (int)Math.Round(centerTop.X - w / 2f);
+            int y = (int)Math.Round(centerTop.Y - h);
 
             b.Draw(Game1.staminaRect, new Rectangle(x - 2, y - 2, w + 4, h + 4), Color.Black * 0.78f);
-            b.Draw(Game1.staminaRect, new Rectangle(x, y, w, h), bg * 0.94f);
-            b.DrawString(Game1.smallFont, label, new Vector2(x + padX, y + padY), fg, 0f, Vector2.Zero, sc, SpriteEffects.None, 0f);
+            b.Draw(Game1.staminaRect, new Rectangle(x, y, w, h), bg * 0.95f);
+            b.DrawString(Game1.smallFont, label, new Vector2(x + padX + 1, y + padY + 1), Color.Black * 0.45f, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            b.DrawString(Game1.smallFont, label, new Vector2(x + padX, y + padY), fg, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
         }
 
         private IEnumerable<FreeDecorPlacement> GetActivePlacementsForCurrentLocation()

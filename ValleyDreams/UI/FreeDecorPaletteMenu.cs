@@ -157,17 +157,21 @@ namespace ValleyDreams.UI
             _searchBox.Width = Math.Max(180, innerW - countW - 10);
             _countBadgeBounds = new Rectangle(_searchBox.X + _searchBox.Width + 10, searchY + 4, countW, 40);
 
-            // Live info footer bar + pagination at bottom
+            // Live info footer bar + pagination at bottom (dynamically measured to avoid clipping)
             int footerH = 64;
             int footerY = yPositionOnScreen + height - footerH - 18;
-            int pageControlsW = 310;
-            _footerInfoBounds = new Rectangle(innerX, footerY, Math.Max(220, innerW - pageControlsW - 14), footerH);
+            string prevLabel = _helper.Translation.Get("album.prev").ToString();
+            string nextLabel = _helper.Translation.Get("album.next").ToString();
+            int prevBtnW = Math.Max(104, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, prevLabel, hasIcon: true, height: 38, horizontalPad: 22));
+            int nextBtnW = Math.Max(104, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, nextLabel, hasIcon: true, height: 38, horizontalPad: 22));
+            int pageTextW = (int)Math.Ceiling(Game1.smallFont.MeasureString("99 / 99").X) + 20;
+            int pageControlsW = prevBtnW + pageTextW + nextBtnW;
+            _footerInfoBounds = new Rectangle(innerX, footerY, Math.Max(200, innerW - pageControlsW - 14), footerH);
 
-            int pageBtnW = 104;
             int pageAreaX = _footerInfoBounds.Right + 14;
             int pageY = footerY + (footerH - 38) / 2;
-            _prevPageBounds = new Rectangle(pageAreaX, pageY, pageBtnW, 38);
-            _nextPageBounds = new Rectangle(innerX + innerW - pageBtnW, pageY, pageBtnW, 38);
+            _prevPageBounds = new Rectangle(pageAreaX, pageY, prevBtnW, 38);
+            _nextPageBounds = new Rectangle(innerX + innerW - nextBtnW, pageY, nextBtnW, 38);
 
             RebuildCells();
         }
@@ -394,7 +398,7 @@ namespace ValleyDreams.UI
                 var (cat, rect) = _tabBounds[i];
                 DreamUiTheme.DrawStyledButton(
                     b, rect, _helper.Translation.Get(Tabs[i].Key), Game1.smallFont,
-                    ButtonStyle.Tab, rect.Contains(mx, my), isSelected: cat == _activeCategory, textScale: 0.78f);
+                    ButtonStyle.Tab, rect.Contains(mx, my), isSelected: cat == _activeCategory, textScale: 1f);
             }
 
             _searchBox.Draw(b, drawShadow: false);
@@ -402,15 +406,18 @@ namespace ValleyDreams.UI
             {
                 DreamUiTheme.DrawEllipsisText(
                     b, Game1.smallFont, _helper.Translation.Get("decor.palette.search"),
-                    new Vector2(_searchBox.X + 12, _searchBox.Y + 12),
-                    _searchBox.Width - 24, DreamUiTheme.InkSecondary, scale: 0.84f);
+                    new Vector2(_searchBox.X + 12, _searchBox.Y + 10),
+                    _searchBox.Width - 24, DreamUiTheme.InkSecondary, scale: 1f);
             }
 
-            // Results counter badge
+            // Results counter badge (crisp 1.0f)
             DreamUiTheme.DrawPanelBox(b, _countBadgeBounds, DreamUiTheme.CardCream, DreamUiTheme.WoodBorderSoft, borderThickness: 2, withShadow: false);
             string countText = _helper.Translation.Get("decor.palette.count", new { count = _filtered.Count });
-            Vector2 csz = Game1.smallFont.MeasureString(countText) * 0.80f;
-            b.DrawString(Game1.smallFont, countText, new Vector2(_countBadgeBounds.X + (_countBadgeBounds.Width - csz.X) / 2f, _countBadgeBounds.Y + (_countBadgeBounds.Height - csz.Y) / 2f), DreamUiTheme.InkPrimary, 0f, Vector2.Zero, 0.80f, SpriteEffects.None, 0f);
+            Vector2 csz = Game1.smallFont.MeasureString(countText);
+            DreamUiTheme.DrawCrispText(
+                b, Game1.smallFont, countText,
+                new Vector2(_countBadgeBounds.X + (_countBadgeBounds.Width - csz.X) / 2f, _countBadgeBounds.Y + (_countBadgeBounds.Height - csz.Y) / 2f),
+                DreamUiTheme.InkPrimary);
 
             if (_cells.Count == 0)
             {
@@ -443,21 +450,24 @@ namespace ValleyDreams.UI
             // Live info footer panel (hovered item, or currently selected item)
             DrawFooterInfoPanel(b);
 
-            // Pagination
+            // Pagination (native pixel arrows, zero broken < / > glyphs)
             DreamUiTheme.DrawStyledButton(
-                b, _prevPageBounds, "< " + _helper.Translation.Get("album.prev"),
+                b, _prevPageBounds, _helper.Translation.Get("album.prev"),
                 Game1.smallFont, ButtonStyle.Neutral, _currentPage > 0 && _prevPageBounds.Contains(mx, my),
-                isDisabled: _currentPage <= 0, textScale: 0.78f);
+                isDisabled: _currentPage <= 0, icon: DreamIconKind.ArrowLeft, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
-                b, _nextPageBounds, _helper.Translation.Get("album.next") + " >",
+                b, _nextPageBounds, _helper.Translation.Get("album.next"),
                 Game1.smallFont, ButtonStyle.Neutral, _currentPage < TotalPages - 1 && _nextPageBounds.Contains(mx, my),
-                isDisabled: _currentPage >= TotalPages - 1, textScale: 0.78f);
+                isDisabled: _currentPage >= TotalPages - 1, icon: DreamIconKind.ArrowRight, textScale: 1f, iconOnRight: true);
 
             string pageText = $"{_currentPage + 1} / {TotalPages}";
-            Vector2 psz = Game1.smallFont.MeasureString(pageText) * 0.86f;
+            Vector2 psz = Game1.smallFont.MeasureString(pageText);
             int midX = (_prevPageBounds.Right + _nextPageBounds.Left) / 2;
-            b.DrawString(Game1.smallFont, pageText, new Vector2(midX - psz.X / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f), DreamUiTheme.InkPrimary, 0f, Vector2.Zero, 0.86f, SpriteEffects.None, 0f);
+            DreamUiTheme.DrawCrispText(
+                b, Game1.smallFont, pageText,
+                new Vector2(midX - psz.X / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f),
+                DreamUiTheme.InkPrimary);
 
             base.draw(b);
 
@@ -488,8 +498,8 @@ namespace ValleyDreams.UI
                 ? GetCategoryLabel(focusItem.PrimaryCategory)
                 : $"{_helper.Translation.Get("decor.palette.selected_hint")} · {GetCategoryLabel(_activeCategory)}";
 
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, name, new Vector2(textX, _footerInfoBounds.Y + 9), maxW, DreamUiTheme.InkPrimary, scale: 0.90f);
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, sub, new Vector2(textX, _footerInfoBounds.Y + 36), maxW, DreamUiTheme.InkSecondary, scale: 0.78f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, name, new Vector2(textX, _footerInfoBounds.Y + 6), maxW, DreamUiTheme.InkPrimary, scale: 1f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, sub, new Vector2(textX, _footerInfoBounds.Y + 34), maxW, DreamUiTheme.InkSecondary, scale: 1f);
         }
 
         private string GetCategoryLabel(FreeDecorCategory cat)

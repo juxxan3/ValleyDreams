@@ -612,9 +612,8 @@ namespace ValleyDreams.Services
             string txtUndo = _helper.Translation.Get("decor.hud.undo");
             string txtExit = _helper.Translation.Get("decor.hud.exit");
 
-            const float scale = 0.74f;
-            int gap = 5;
-            int CalcW(string s) => Math.Max(60, (int)(Game1.smallFont.MeasureString(s).X * scale) + 14);
+            int gap = 6;
+            int CalcW(string s) => Math.Max(68, (int)Math.Ceiling(Game1.smallFont.MeasureString(s).X) + 18);
 
             int[] widths =
             {
@@ -632,27 +631,28 @@ namespace ValleyDreams.Services
             int sumW = widths.Sum();
             int rowW = sumW + gap * (widths.Length - 1);
 
-            // Reserve 290px on right so the floating bar NEVER touches Stardew's top-right clock/gold box
-            int maxSafeBarW = Math.Max(520, Game1.uiViewport.Width - 310);
-            int barW = Math.Min(Math.Max(rowW + 28, 680), maxSafeBarW);
-            int barH = 92;
+            // Reserve 296px on right so the floating bar NEVER touches Stardew's top-right clock/gold box
+            int maxSafeBarW = Math.Max(540, Game1.uiViewport.Width - 310);
+            int barW = Math.Min(Math.Max(rowW + 28, 720), maxSafeBarW);
+            int barH = 104;
             int centeredX = (Game1.uiViewport.Width - barW) / 2;
             int barX = Math.Clamp(centeredX, 14, Math.Max(14, Game1.uiViewport.Width - 296 - barW));
             int barY = 12;
 
             DreamUiTheme.DrawPanelBox(b, new Rectangle(barX, barY, barW, barH), DreamUiTheme.ParchmentMain * 0.97f, DreamUiTheme.WoodBorder, borderThickness: 3, withShadow: true);
 
-            // Active mode pill (Green Place Mode vs Red Eraser Mode)
+            // Active mode pill (Green Place Mode vs Red Eraser Mode) at exact 1.0f
             string modeLabel = IsEraserMode
                 ? _helper.Translation.Get("decor.hud.eraser_mode").ToString()
                 : _helper.Translation.Get("decor.hud.mode_place").ToString();
-            int modePillW = (int)(Game1.smallFont.MeasureString(modeLabel).X * 0.74f) + 18;
-            var modePillRect = new Rectangle(barX + 12, barY + 10, modePillW, 24);
+            Vector2 modeSz = Game1.smallFont.MeasureString(modeLabel);
+            int modePillW = (int)Math.Ceiling(modeSz.X) + 20;
+            var modePillRect = new Rectangle(barX + 12, barY + 10, modePillW, 28);
             b.Draw(Game1.staminaRect, modePillRect, IsEraserMode ? DreamUiTheme.RedAlert : DreamUiTheme.GreenAction);
-            b.DrawString(Game1.smallFont, modeLabel, new Vector2(modePillRect.X + 9, modePillRect.Y + 2), Color.White, 0f, Vector2.Zero, 0.74f, SpriteEffects.None, 0f);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, modeLabel, new Vector2(modePillRect.X + 10, modePillRect.Y + (modePillRect.Height - modeSz.Y) / 2f), Color.White, darkShadowForLightText: true);
 
             int iconX = modePillRect.Right + 10;
-            int iconY = barY + 8;
+            int iconY = barY + 10;
             int textStartX = iconX;
             if (!IsEraserMode && itemData != null && !itemData.IsErrorItem)
             {
@@ -667,7 +667,8 @@ namespace ValleyDreams.Services
             string locKey = GetEditableLocationKey(Game1.currentLocation) ?? "Farm";
             int countHere = _placements.Count(p => string.Equals(p.LocationKey, locKey, StringComparison.OrdinalIgnoreCase));
             string countText = $"({countHere}/{_getConfig().MaxFreeDecorPerLocation})";
-            int countW = (int)(Game1.smallFont.MeasureString(countText).X * 0.80f) + 12;
+            Vector2 countSz = Game1.smallFont.MeasureString(countText);
+            int countW = (int)Math.Ceiling(countSz.X) + 12;
 
             string headerText = IsEraserMode
                 ? _helper.Translation.Get("decor.hud.title").ToString()
@@ -676,23 +677,23 @@ namespace ValleyDreams.Services
             int maxHeaderW = Math.Max(80, barX + barW - 14 - countW - textStartX);
             DreamUiTheme.DrawEllipsisText(
                 b, Game1.smallFont, headerText,
-                new Vector2(textStartX, barY + 11),
+                new Vector2(textStartX, barY + 12),
                 maxHeaderW,
                 IsEraserMode ? DreamUiTheme.RedAlert : DreamUiTheme.InkPrimary,
-                scale: 0.84f);
+                scale: 1f);
 
-            b.DrawString(Game1.smallFont, countText, new Vector2(barX + barW - 12 - countW, barY + 11), DreamUiTheme.InkSecondary, 0f, Vector2.Zero, 0.80f, SpriteEffects.None, 0f);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, countText, new Vector2(barX + barW - 12 - countW, barY + 12), DreamUiTheme.InkSecondary);
 
             int availW = barW - 24;
             if (rowW > availW)
             {
                 float ratio = (availW - gap * (widths.Length - 1)) / (float)sumW;
                 for (int i = 0; i < widths.Length; i++)
-                    widths[i] = Math.Max(46, (int)(widths[i] * ratio));
+                    widths[i] = Math.Max(48, (int)(widths[i] * ratio));
             }
 
-            int btnY = barY + 48;
-            int btnH = 32;
+            int btnY = barY + 54;
+            int btnH = 38;
             int cx = barX + 12;
 
             _btnCatalogBounds = new Rectangle(cx, btnY, widths[0], btnH); cx += widths[0] + gap;
@@ -711,7 +712,7 @@ namespace ValleyDreams.Services
                 bool hov = r.Contains(mx, my);
                 if (hov)
                     hoverTip = _helper.Translation.Get(tipKey);
-                DreamUiTheme.DrawStyledButton(b, r, label, Game1.smallFont, style, hov, isSelected: selected, isDisabled: disabled, textScale: scale);
+                DreamUiTheme.DrawStyledButton(b, r, label, Game1.smallFont, style, hov, isSelected: selected, isDisabled: disabled, textScale: 1f);
             }
 
             DrawDecorBtn(_btnCatalogBounds, txtCatalog, ButtonStyle.Primary, false, false, "decor.hud.tip.catalog");
@@ -740,6 +741,20 @@ namespace ValleyDreams.Services
 
             if (loc is Farm)
                 return "Farm";
+
+            if (loc is Cabin)
+            {
+                Farm? cabinFarm = Game1.getFarm();
+                if (cabinFarm != null)
+                {
+                    foreach (Building b in cabinFarm.buildings)
+                    {
+                        if (b != null && b.indoors?.Value == loc)
+                            return $"Cabin_{b.tileX.Value}_{b.tileY.Value}";
+                    }
+                }
+                return null;
+            }
 
             if (loc is FarmHouse)
                 return "FarmHouse";

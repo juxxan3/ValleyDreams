@@ -11,6 +11,79 @@ using ValleyDreams.Models;
 
 namespace ValleyDreams.Services
 {
+    public sealed class DreamCommunityMeta
+    {
+        public int VisitsCount { get; set; }
+        public int HeartsCount { get; set; }
+        public int WeeklyVotes { get; set; }
+        public int WeeklyRank { get; set; }
+        public int WeeklyWins { get; set; }
+        public bool IsMayorPick { get; set; }
+        public double TrendScore { get; set; }
+        public int KudosCozy { get; set; }
+        public int KudosInterior { get; set; }
+        public int KudosCreative { get; set; }
+        public int KudosDetail { get; set; }
+        public bool MyHearted { get; set; }
+        public bool MyVoted { get; set; }
+        public string MyKudos { get; set; } = string.Empty;
+
+        public int TotalKudos => KudosCozy + KudosInterior + KudosCreative + KudosDetail;
+
+        public bool HasAnyCommunityActivity =>
+            VisitsCount > 0 || HeartsCount > 0 || WeeklyVotes > 0 || WeeklyRank > 0 ||
+            WeeklyWins > 0 || IsMayorPick || TotalKudos > 0 || MyHearted || MyVoted ||
+            !string.IsNullOrWhiteSpace(MyKudos);
+
+        public DreamCommunityMeta Clone() => new()
+        {
+            VisitsCount = VisitsCount,
+            HeartsCount = HeartsCount,
+            WeeklyVotes = WeeklyVotes,
+            WeeklyRank = WeeklyRank,
+            WeeklyWins = WeeklyWins,
+            IsMayorPick = IsMayorPick,
+            TrendScore = TrendScore,
+            KudosCozy = KudosCozy,
+            KudosInterior = KudosInterior,
+            KudosCreative = KudosCreative,
+            KudosDetail = KudosDetail,
+            MyHearted = MyHearted,
+            MyVoted = MyVoted,
+            MyKudos = MyKudos ?? string.Empty
+        };
+
+        public void CopyFrom(DreamCommunityMeta? other)
+        {
+            if (other == null)
+                return;
+
+            VisitsCount = other.VisitsCount;
+            HeartsCount = other.HeartsCount;
+            WeeklyVotes = other.WeeklyVotes;
+            WeeklyRank = other.WeeklyRank;
+            WeeklyWins = other.WeeklyWins;
+            IsMayorPick = other.IsMayorPick;
+            TrendScore = other.TrendScore;
+            KudosCozy = other.KudosCozy;
+            KudosInterior = other.KudosInterior;
+            KudosCreative = other.KudosCreative;
+            KudosDetail = other.KudosDetail;
+            MyHearted = other.MyHearted;
+            MyVoted = other.MyVoted;
+            MyKudos = other.MyKudos ?? string.Empty;
+        }
+    }
+
+    public sealed class WeeklyWinnerRecord
+    {
+        public string WeekKey { get; init; } = string.Empty;
+        public string DreamCode { get; init; } = string.Empty;
+        public string FarmName { get; init; } = string.Empty;
+        public string AuthorName { get; init; } = string.Empty;
+        public int Votes { get; init; }
+    }
+
     public sealed class CloudCatalogStub
     {
         public string DreamCode { get; init; } = string.Empty;
@@ -21,6 +94,7 @@ namespace ValleyDreams.Services
         public string CardStampId { get; init; } = "star";
         public string Season { get; init; } = "spring";
         public string UpdatedAtUtc { get; init; } = string.Empty;
+        public DreamCommunityMeta Community { get; init; } = new();
     }
 
     public sealed class DreamCatalogEntry : IDisposable
@@ -51,6 +125,8 @@ namespace ValleyDreams.Services
         public bool IsCloudStub { get; }
 
         public bool IsCloudOrigin => IsCloudCached || IsCloudStub;
+
+        public DreamCommunityMeta Community { get; } = new();
 
         public DateTime ExportedAtParsedUtc { get; }
 
@@ -290,9 +366,18 @@ namespace ValleyDreams.Services
         private readonly IModHelper _helper;
         private readonly IMonitor _monitor;
         private readonly List<DreamCatalogEntry> _entries = new();
+        private readonly List<WeeklyWinnerRecord> _hallOfFame = new();
         private readonly Random _rng = new();
 
         public IReadOnlyList<DreamCatalogEntry> Entries => _entries;
+
+        public IReadOnlyList<WeeklyWinnerRecord> HallOfFame => _hallOfFame;
+
+        public string CurrentWeekKey { get; private set; } = string.Empty;
+
+        public int RemainingWeeklyVotes { get; private set; } = 3;
+
+        public int MaxWeeklyVotes { get; private set; } = 3;
 
         public string CacheRootDirectory => Path.Combine(_helper.DirectoryPath, "Cache");
 
@@ -378,6 +463,23 @@ namespace ValleyDreams.Services
                    data[7] == 0x0A;
         }
 
+        public static bool IsCompletePng(byte[]? data)
+        {
+            if (!HasPngMagicHeader(data) || data!.Length < 33)
+                return false;
+
+            // Verify standard PNG IEND chunk type + CRC trailer: 49 45 4E 44 AE 42 60 82
+            int n = data.Length;
+            return data[n - 8] == 0x49 &&
+                   data[n - 7] == 0x45 &&
+                   data[n - 6] == 0x4E &&
+                   data[n - 5] == 0x44 &&
+                   data[n - 4] == 0xAE &&
+                   data[n - 3] == 0x42 &&
+                   data[n - 2] == 0x60 &&
+                   data[n - 1] == 0x82;
+        }
+
         public OwnedDreamRecord EnsureOwnedEditToken(string dreamCode, string farmName, string authorName)
         {
             string norm = DreamCardProfile.LooksLikeDreamCode(dreamCode)
@@ -409,7 +511,71 @@ namespace ValleyDreams.Services
             return existing;
         }
 
-        public DreamCatalogEntry? UpsertCloudDream(DreamFarmSnapshot snapshot, byte[]? pngBytes, int maxCacheEntries = 30)
+        public void UpdateWeeklyCompetitionState(
+            string? weekKey,
+            int? remainingVotes,
+            int? maxVotes,
+            IEnumerable<WeeklyWinnerRecord>? hallOfFame = null)
+        {
+            if (!string.IsNullOrWhiteSpace(weekKey))
+                CurrentWeekKey = weekKey.Trim();
+
+            if (maxVotes.HasValue && maxVotes.Value > 0)
+                MaxWeeklyVotes = Math.Clamp(maxVotes.Value, 1, 20);
+
+            if (remainingVotes.HasValue)
+                RemainingWeeklyVotes = Math.Clamp(remainingVotes.Value, 0, MaxWeeklyVotes);
+
+            if (hallOfFame != null)
+            {
+                _hallOfFame.Clear();
+                foreach (WeeklyWinnerRecord rec in hallOfFame)
+                {
+                    if (rec != null && !string.IsNullOrWhiteSpace(rec.FarmName))
+                        _hallOfFame.Add(rec);
+                }
+            }
+        }
+
+        public void UpdateCommunityMeta(string? dreamCode, DreamCommunityMeta? meta)
+        {
+            if (string.IsNullOrWhiteSpace(dreamCode) || meta == null)
+                return;
+
+            string norm = DreamCardProfile.NormalizeDreamCode(dreamCode);
+            if (string.IsNullOrWhiteSpace(norm))
+                return;
+
+            foreach (DreamCatalogEntry entry in _entries)
+            {
+                if (string.Equals(DreamCardProfile.NormalizeDreamCode(entry.Snapshot.DreamCode), norm, StringComparison.OrdinalIgnoreCase))
+                    entry.Community.CopyFrom(meta);
+            }
+        }
+
+        public DreamCatalogEntry? FindEntryByCode(string? dreamCode)
+        {
+            if (string.IsNullOrWhiteSpace(dreamCode))
+                return null;
+
+            string norm = DreamCardProfile.NormalizeDreamCode(dreamCode);
+            if (string.IsNullOrWhiteSpace(norm))
+                return null;
+
+            foreach (DreamCatalogEntry entry in _entries)
+            {
+                if (string.Equals(DreamCardProfile.NormalizeDreamCode(entry.Snapshot.DreamCode), norm, StringComparison.OrdinalIgnoreCase))
+                    return entry;
+            }
+
+            return null;
+        }
+
+        public DreamCatalogEntry? UpsertCloudDream(
+            DreamFarmSnapshot snapshot,
+            byte[]? pngBytes,
+            int maxCacheEntries = 30,
+            DreamCommunityMeta? communityMeta = null)
         {
             if (snapshot == null)
                 return null;
@@ -461,16 +627,35 @@ namespace ValleyDreams.Services
 
                 PruneCloudCacheIfNeeded(cacheRoot, targetDir, Math.Clamp(maxCacheEntries, 5, 200));
 
-                // Remove stale cached/stub entries with same code (preserve local Exports if present)
+                // Remove stale cached/stub entries with same code (preserve local Exports & prior community metadata)
+                DreamCatalogEntry? existingLocalExport = null;
+                DreamCommunityMeta? preservedMeta = communityMeta?.Clone();
                 for (int i = _entries.Count - 1; i >= 0; i--)
                 {
                     DreamCatalogEntry existing = _entries[i];
-                    if (string.Equals(existing.Snapshot.DreamCode, normCode, StringComparison.OrdinalIgnoreCase) &&
-                        !existing.IsLocalExport)
+                    if (string.Equals(existing.Snapshot.DreamCode, normCode, StringComparison.OrdinalIgnoreCase))
                     {
-                        existing.Dispose();
-                        _entries.RemoveAt(i);
+                        if (preservedMeta == null && existing.Community.HasAnyCommunityActivity)
+                            preservedMeta = existing.Community.Clone();
+
+                        if (existing.IsLocalExport)
+                        {
+                            existingLocalExport = existing;
+                        }
+                        else
+                        {
+                            existing.Dispose();
+                            _entries.RemoveAt(i);
+                        }
                     }
+                }
+
+                // Avoid inserting a duplicate Cloud Cache card when the player already has this farm as a local Export
+                if (existingLocalExport != null)
+                {
+                    if (preservedMeta != null)
+                        existingLocalExport.Community.CopyFrom(preservedMeta);
+                    return existingLocalExport;
                 }
 
                 bool isOwned = FindOwnedRecord(normCode) != null;
@@ -483,6 +668,8 @@ namespace ValleyDreams.Services
                     isOwnedByPlayer: isOwned,
                     isCloudCached: true,
                     isCloudStub: false);
+                if (preservedMeta != null)
+                    entry.Community.CopyFrom(preservedMeta);
 
                 _entries.Insert(0, entry);
                 return entry;
@@ -496,29 +683,120 @@ namespace ValleyDreams.Services
 
         public int MergeCloudCatalogStubs(IEnumerable<CloudCatalogStub> stubs)
         {
-            // Remove previous remote-only stubs before merging latest approved list
-            for (int i = _entries.Count - 1; i >= 0; i--)
+            return SyncCloudCatalogFromServer(stubs, activeTourCode: null, out _);
+        }
+
+        public int SyncCloudCatalogFromServer(
+            IEnumerable<CloudCatalogStub> stubs,
+            string? activeTourCode,
+            out int purgedStaleCount)
+        {
+            purgedStaleCount = 0;
+
+            var approvedStubs = new List<CloudCatalogStub>();
+            var approvedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (stubs != null)
             {
-                if (_entries[i].IsCloudStub)
+                foreach (CloudCatalogStub stub in stubs)
                 {
-                    _entries[i].Dispose();
-                    _entries.RemoveAt(i);
+                    if (stub == null || string.IsNullOrWhiteSpace(stub.DreamCode))
+                        continue;
+
+                    string normCode = DreamCardProfile.NormalizeDreamCode(stub.DreamCode);
+                    if (string.IsNullOrWhiteSpace(normCode))
+                        continue;
+
+                    if (approvedCodes.Add(normCode))
+                        approvedStubs.Add(stub);
                 }
             }
 
-            var existingCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string normalizedActiveTour = string.IsNullOrWhiteSpace(activeTourCode)
+                ? string.Empty
+                : DreamCardProfile.NormalizeDreamCode(activeTourCode);
+
+            string cacheRoot = CacheRootDirectory;
+
+            // 1. Remove previous remote-only stubs AND purge cached cloud farms no longer approved on server
+            for (int i = _entries.Count - 1; i >= 0; i--)
+            {
+                DreamCatalogEntry entry = _entries[i];
+                if (entry.IsCloudStub)
+                {
+                    entry.Dispose();
+                    _entries.RemoveAt(i);
+                    continue;
+                }
+
+                if (entry.IsCloudCached && !entry.IsLocalExport)
+                {
+                    string entryCode = DreamCardProfile.NormalizeDreamCode(entry.Snapshot.DreamCode);
+                    bool isApproved = !string.IsNullOrWhiteSpace(entryCode) && approvedCodes.Contains(entryCode);
+                    bool isActiveTour = !string.IsNullOrWhiteSpace(normalizedActiveTour) &&
+                                        string.Equals(entryCode, normalizedActiveTour, StringComparison.OrdinalIgnoreCase);
+
+                    if (!isApproved && !isActiveTour)
+                    {
+                        entry.Dispose();
+                        _entries.RemoveAt(i);
+                        TryDeleteCacheDirectorySafely(cacheRoot, entry.FolderPath);
+                        purgedStaleCount++;
+                    }
+                }
+            }
+
+            // 2. Also sweep Cache\ on disk for any leftover unapproved directories (strictly jailed to Cache\)
+            try
+            {
+                if (Directory.Exists(cacheRoot))
+                {
+                    foreach (string dir in Directory.GetDirectories(cacheRoot))
+                    {
+                        string folderName = Path.GetFileName(dir);
+                        string normFolderCode = DreamCardProfile.NormalizeDreamCode(folderName);
+                        bool isApproved = !string.IsNullOrWhiteSpace(normFolderCode) && approvedCodes.Contains(normFolderCode);
+                        bool isActiveTour = !string.IsNullOrWhiteSpace(normalizedActiveTour) &&
+                                            string.Equals(normFolderCode, normalizedActiveTour, StringComparison.OrdinalIgnoreCase);
+
+                        if (!isApproved && !isActiveTour && TryDeleteCacheDirectorySafely(cacheRoot, dir))
+                            purgedStaleCount++;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Cloud cache sync sweep skipped safely: {ex.Message}", LogLevel.Trace);
+            }
+
+            // 3. Merge latest approved remote stubs AND refresh community metadata on existing entries
+            var existingByCode = new Dictionary<string, List<DreamCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
             foreach (DreamCatalogEntry e in _entries)
             {
                 if (!string.IsNullOrWhiteSpace(e.Snapshot.DreamCode))
-                    existingCodes.Add(e.Snapshot.DreamCode);
+                {
+                    string ec = DreamCardProfile.NormalizeDreamCode(e.Snapshot.DreamCode);
+                    if (!existingByCode.TryGetValue(ec, out List<DreamCatalogEntry>? bucket))
+                    {
+                        bucket = new List<DreamCatalogEntry>();
+                        existingByCode[ec] = bucket;
+                    }
+                    bucket.Add(e);
+                }
             }
 
             int added = 0;
-            foreach (CloudCatalogStub stub in stubs)
+            foreach (CloudCatalogStub stub in approvedStubs)
             {
                 string normCode = DreamCardProfile.NormalizeDreamCode(stub.DreamCode);
-                if (string.IsNullOrWhiteSpace(normCode) || !existingCodes.Add(normCode))
+                if (string.IsNullOrWhiteSpace(normCode))
                     continue;
+
+                if (existingByCode.TryGetValue(normCode, out List<DreamCatalogEntry>? existingList))
+                {
+                    foreach (DreamCatalogEntry existingEntry in existingList)
+                        existingEntry.Community.CopyFrom(stub.Community);
+                    continue;
+                }
 
                 var snap = new DreamFarmSnapshot
                 {
@@ -535,19 +813,83 @@ namespace ValleyDreams.Services
                 };
 
                 bool isOwned = FindOwnedRecord(normCode) != null;
-                _entries.Add(new DreamCatalogEntry(
+                var stubEntry = new DreamCatalogEntry(
                     snap,
-                    Path.Combine(CacheRootDirectory, normCode),
+                    Path.Combine(cacheRoot, normCode),
                     previewImagePath: null,
                     sourceLabel: "Cloud Catalog",
                     isOwnExport: false,
                     isOwnedByPlayer: isOwned,
                     isCloudCached: false,
-                    isCloudStub: true));
+                    isCloudStub: true);
+                stubEntry.Community.CopyFrom(stub.Community);
+                _entries.Add(stubEntry);
+                existingByCode[normCode] = new List<DreamCatalogEntry> { stubEntry };
                 added++;
             }
 
             return added;
+        }
+
+        public bool RemoveCachedCloudDream(string dreamCode, string? activeTourCode = null)
+        {
+            if (string.IsNullOrWhiteSpace(dreamCode))
+                return false;
+
+            string normCode = DreamCardProfile.NormalizeDreamCode(dreamCode);
+            if (string.IsNullOrWhiteSpace(normCode))
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(activeTourCode) &&
+                string.Equals(normCode, DreamCardProfile.NormalizeDreamCode(activeTourCode), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            bool removedAny = false;
+            string cacheRoot = CacheRootDirectory;
+
+            for (int i = _entries.Count - 1; i >= 0; i--)
+            {
+                DreamCatalogEntry entry = _entries[i];
+                if (entry.IsLocalExport)
+                    continue;
+
+                if (string.Equals(DreamCardProfile.NormalizeDreamCode(entry.Snapshot.DreamCode), normCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    entry.Dispose();
+                    _entries.RemoveAt(i);
+                    if (entry.IsCloudCached)
+                        TryDeleteCacheDirectorySafely(cacheRoot, entry.FolderPath);
+                    removedAny = true;
+                }
+            }
+
+            string candidateDir = Path.Combine(cacheRoot, normCode);
+            if (TryDeleteCacheDirectorySafely(cacheRoot, candidateDir))
+                removedAny = true;
+
+            return removedAny;
+        }
+
+        private bool TryDeleteCacheDirectorySafely(string cacheRoot, string candidateDir)
+        {
+            try
+            {
+                if (!IsStrictlyInsideCache(cacheRoot, candidateDir))
+                    return false;
+
+                if (!Directory.Exists(candidateDir))
+                    return false;
+
+                Directory.Delete(candidateDir, recursive: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not purge stale cache folder '{candidateDir}': {ex.Message}", LogLevel.Trace);
+                return false;
+            }
         }
 
         private void PruneCloudCacheIfNeeded(string cacheRoot, string protectedDir, int maxEntries)

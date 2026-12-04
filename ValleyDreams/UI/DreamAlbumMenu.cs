@@ -19,6 +19,9 @@ namespace ValleyDreams.UI
         private enum FilterMode
         {
             All,
+            Trending,
+            TopWeek,
+            Winners,
             Mine,
             Cloud,
             Favorites,
@@ -29,6 +32,9 @@ namespace ValleyDreams.UI
         private enum SortMode
         {
             Recent,
+            Trending,
+            TopWeek,
+            Hearts,
             Alphabetical,
             Favorites
         }
@@ -91,6 +97,8 @@ namespace ValleyDreams.UI
         private Rectangle _surpriseBtnBounds;
         private readonly List<(FilterMode Mode, string Key, DreamIconKind? Icon, Rectangle Bounds)> _filterChips = new();
         private Rectangle _chipSeasonBounds;
+        private int _chipsBottomY;
+        private Rectangle _hallOfFameBannerBounds;
         private Rectangle _prevPageBounds;
         private Rectangle _nextPageBounds;
 
@@ -100,6 +108,8 @@ namespace ValleyDreams.UI
         private Rectangle _detailCopyCodeInlineBtnBounds;
         private Rectangle _detailBackBtnBounds;
         private Rectangle _detailFavBtnBounds;
+        private Rectangle _detailHeartBtnBounds;
+        private Rectangle _detailVoteBtnBounds;
         private Rectangle _detailSecondaryActionBtnBounds;
         private Rectangle _detailVisitBtnBounds;
 
@@ -127,7 +137,12 @@ namespace ValleyDreams.UI
         private Rectangle _newCodeBtnBounds;
         private Rectangle _primarySubmitBtnBounds;
         private Rectangle _manageMyFarmsBtnBounds;
+        private Rectangle _myStatsBtnBounds;
         private Rectangle _openExportsBtnBounds;
+
+        private bool _isLoadingMyStats;
+        private DreamCommunityMeta? _myLiveStatsMeta;
+        private string? _myLiveStatsError;
 
         private string? _pendingReportConfirmCode;
         private string? _cloudBannerText;
@@ -306,6 +321,19 @@ namespace ValleyDreams.UI
 
             foreach (DreamCatalogEntry e in _catalog.Entries)
             {
+                if (_filterMode == FilterMode.Trending && !e.IsCloudOrigin)
+                    continue;
+
+                if (_filterMode == FilterMode.TopWeek && !e.IsCloudOrigin)
+                    continue;
+
+                if (_filterMode == FilterMode.Winners)
+                {
+                    bool isWinner = e.Community.WeeklyWins > 0 || e.Community.IsMayorPick || IsCodeInHallOfFame(e.Snapshot.DreamCode);
+                    if (!isWinner)
+                        continue;
+                }
+
                 if (_filterMode == FilterMode.Mine && !e.IsOwnedByPlayer && !e.IsLocalExport)
                     continue;
 
@@ -342,8 +370,53 @@ namespace ValleyDreams.UI
                 _filteredEntries.Add(e);
             }
 
-            switch (_sortMode)
+            SortMode effectiveSort = _sortMode;
+            if (_filterMode == FilterMode.Trending && _sortMode == SortMode.Recent)
+                effectiveSort = SortMode.Trending;
+            else if (_filterMode == FilterMode.TopWeek && _sortMode == SortMode.Recent)
+                effectiveSort = SortMode.TopWeek;
+
+            switch (effectiveSort)
             {
+                case SortMode.Trending:
+                    _filteredEntries.Sort((a, b) =>
+                    {
+                        int tCmp = b.Community.TrendScore.CompareTo(a.Community.TrendScore);
+                        if (tCmp != 0) return tCmp;
+                        int hCmp = b.Community.HeartsCount.CompareTo(a.Community.HeartsCount);
+                        if (hCmp != 0) return hCmp;
+                        int vCmp = b.Community.WeeklyVotes.CompareTo(a.Community.WeeklyVotes);
+                        if (vCmp != 0) return vCmp;
+                        return b.ExportedAtParsedUtc.CompareTo(a.ExportedAtParsedUtc);
+                    });
+                    break;
+
+                case SortMode.TopWeek:
+                    _filteredEntries.Sort((a, b) =>
+                    {
+                        int vCmp = b.Community.WeeklyVotes.CompareTo(a.Community.WeeklyVotes);
+                        if (vCmp != 0) return vCmp;
+                        int rA = a.Community.WeeklyRank > 0 ? a.Community.WeeklyRank : int.MaxValue;
+                        int rB = b.Community.WeeklyRank > 0 ? b.Community.WeeklyRank : int.MaxValue;
+                        int rCmp = rA.CompareTo(rB);
+                        if (rCmp != 0) return rCmp;
+                        int hCmp = b.Community.HeartsCount.CompareTo(a.Community.HeartsCount);
+                        if (hCmp != 0) return hCmp;
+                        return b.ExportedAtParsedUtc.CompareTo(a.ExportedAtParsedUtc);
+                    });
+                    break;
+
+                case SortMode.Hearts:
+                    _filteredEntries.Sort((a, b) =>
+                    {
+                        int hCmp = b.Community.HeartsCount.CompareTo(a.Community.HeartsCount);
+                        if (hCmp != 0) return hCmp;
+                        int vCmp = b.Community.WeeklyVotes.CompareTo(a.Community.WeeklyVotes);
+                        if (vCmp != 0) return vCmp;
+                        return b.ExportedAtParsedUtc.CompareTo(a.ExportedAtParsedUtc);
+                    });
+                    break;
+
                 case SortMode.Alphabetical:
                     _filteredEntries.Sort((a, b) =>
                         string.Compare(a.Snapshot.FarmName, b.Snapshot.FarmName, StringComparison.OrdinalIgnoreCase));
@@ -365,6 +438,22 @@ namespace ValleyDreams.UI
             }
 
             _currentPage = Math.Clamp(_currentPage, 0, TotalPages - 1);
+        }
+
+        private bool IsCodeInHallOfFame(string? dreamCode)
+        {
+            if (string.IsNullOrWhiteSpace(dreamCode) || _catalog.HallOfFame.Count == 0)
+                return false;
+
+            string norm = DreamCardProfile.NormalizeDreamCode(dreamCode);
+            foreach (WeeklyWinnerRecord rec in _catalog.HallOfFame)
+            {
+                if (!string.IsNullOrWhiteSpace(rec.DreamCode) &&
+                    string.Equals(DreamCardProfile.NormalizeDreamCode(rec.DreamCode), norm, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
         }
 
         private void RebuildLayout()
@@ -392,29 +481,66 @@ namespace ValleyDreams.UI
             int innerX = xPositionOnScreen + padX;
             int innerW = width - padX * 2;
 
-            // Band 1: Top Navigation Bar (2 big tabs left, 3 crisp action buttons right)
+            // Band 1: Top Navigation Bar (dynamically measured tabs & action buttons -> 0 truncated text)
             int navY = yPositionOnScreen + 52;
             int navH = 44;
-            int decorW = 136;
-            int refreshW = 46;
-            int cloudW = 104;
-            int rightBlockW = cloudW + 8 + refreshW + 8 + decorW;
-            int tabsAvailW = Math.Max(260, innerW - rightBlockW - 18);
-            int tabW = Math.Min(270, (tabsAvailW - 10) / 2);
+            string exploreSample = _helper.Translation.Get("album.tab.explore", new { count = Math.Max(99, _catalog.Entries.Count) });
+            string exportSample = _helper.Translation.Get("album.tab.export");
+            string cloudSample = _helper.Translation.Get("album.cloud.button");
+            string decorSample = _helper.Translation.Get("album.decor_quick.label");
 
-            _exploreTabBounds = new Rectangle(innerX, navY, tabW, navH);
-            _exportTabBounds = new Rectangle(_exploreTabBounds.Right + 10, navY, tabW, navH);
+            int decorW = Math.Max(136, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, decorSample, hasIcon: true, height: navH, horizontalPad: 24));
+            int refreshW = 46;
+            int cloudW = Math.Max(104, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, cloudSample, hasIcon: true, height: navH, horizontalPad: 24));
+            int rightBlockW = cloudW + 8 + refreshW + 8 + decorW;
+
+            int tabsAvailW = Math.Max(260, innerW - rightBlockW - 18);
+            int exploreW = Math.Max(160, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, exploreSample, hasIcon: true, height: navH, horizontalPad: 28));
+            int exportW = Math.Max(148, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, exportSample, hasIcon: true, height: navH, horizontalPad: 28));
+            if (exploreW + 10 + exportW > tabsAvailW)
+            {
+                float ratio = (tabsAvailW - 10) / (float)(exploreW + exportW);
+                exploreW = Math.Max(120, (int)(exploreW * ratio));
+                exportW = Math.Max(120, tabsAvailW - 10 - exploreW);
+            }
+
+            _exploreTabBounds = new Rectangle(innerX, navY, exploreW, navH);
+            _exportTabBounds = new Rectangle(_exploreTabBounds.Right + 10, navY, exportW, navH);
 
             _decorQuickBtnBounds = new Rectangle(innerX + innerW - decorW, navY, decorW, navH);
             _refreshBtnBounds = new Rectangle(_decorQuickBtnBounds.X - 8 - refreshW, navY, refreshW, navH);
             _cloudCatalogBtnBounds = new Rectangle(_refreshBtnBounds.X - 8 - cloudW, navY, cloudW, navH);
 
-            // Band 2 (Explore): Row 1 Search + Find Code + Sort + Surprise; Row 2 Filter Chips
+            // Band 2 (Explore): Search + Find + Sort + Random (dynamically measured so ZERO "..." truncation)
             int searchY = navY + navH + 12;
-            int findW = 148;
-            int sortW = 152;
-            int surpriseW = 148;
-            int searchW = Math.Max(180, innerW - findW - sortW - surpriseW - 24);
+            string findLabel = _helper.Translation.Get("album.search.code_button");
+            string surpriseLabel = _helper.Translation.Get("album.surprise.button");
+            string[] allSortLabels =
+            {
+                _helper.Translation.Get("album.sort.recent"),
+                _helper.Translation.Get("album.sort.trending"),
+                _helper.Translation.Get("album.sort.top_week"),
+                _helper.Translation.Get("album.sort.hearts"),
+                _helper.Translation.Get("album.sort.az"),
+                _helper.Translation.Get("album.sort.favorites")
+            };
+            int maxSortW = 148;
+            foreach (string sl in allSortLabels)
+                maxSortW = Math.Max(maxSortW, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, sl, hasIcon: false, height: 42, horizontalPad: 24));
+
+            int findW = Math.Max(104, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, findLabel, hasIcon: true, height: 42, horizontalPad: 24));
+            int surpriseW = Math.Max(118, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, surpriseLabel, hasIcon: true, height: 42, horizontalPad: 24));
+            int sortW = maxSortW;
+            int searchW = Math.Max(200, innerW - findW - sortW - surpriseW - 24);
+
+            // Keep search >= 200px even on very narrow screens by gracefully clamping right buttons only if needed
+            int rightControlsW = findW + sortW + surpriseW + 24;
+            if (innerW - rightControlsW < 200)
+            {
+                int excess = 200 - (innerW - rightControlsW);
+                sortW = Math.Max(136, sortW - excess);
+                searchW = Math.Max(180, innerW - findW - sortW - surpriseW - 24);
+            }
 
             _searchBox.X = innerX;
             _searchBox.Y = searchY;
@@ -424,57 +550,117 @@ namespace ValleyDreams.UI
             _sortBtnBounds = new Rectangle(_findCodeBtnBounds.Right + 8, searchY + 2, sortW, 42);
             _surpriseBtnBounds = new Rectangle(_sortBtnBounds.Right + 8, searchY + 2, surpriseW, 42);
 
-            // Filter Chips Row (All, My Farms, Cloud, Favorites, Vanilla, Mods, Season)
+            // Band 3: Filter Chips + Season (dynamically measured & auto-wrapped into 1 or 2 crisp rows, ZERO "...")
             _filterChips.Clear();
-            int chipY = searchY + 52;
-            int chipH = 32;
-            int chipGap = 8;
-            var chipSpecs = new (FilterMode Mode, string Key, DreamIconKind? Icon, int BaseW)[]
+            int chipStartY = searchY + 52;
+            int chipH = 34;
+            int chipGapX = 8;
+            int chipGapY = 6;
+
+            var chipSpecs = new (FilterMode Mode, string Key, DreamIconKind? Icon)[]
             {
-                (FilterMode.All, "album.filter.all", null, 82),
-                (FilterMode.Mine, "album.filter.mine", null, 126),
-                (FilterMode.Cloud, "album.filter.cloud", DreamIconKind.Cloud, 98),
-                (FilterMode.Favorites, "album.filter.favorites", DreamIconKind.StarFilled, 122),
-                (FilterMode.Vanilla, "album.filter.vanilla", null, 92),
-                (FilterMode.Modded, "album.filter.mods", null, 88)
+                (FilterMode.All, "album.filter.all", null),
+                (FilterMode.Trending, "album.filter.trending", DreamIconKind.Flame),
+                (FilterMode.TopWeek, "album.filter.top_week", DreamIconKind.Trophy),
+                (FilterMode.Winners, "album.filter.winners", DreamIconKind.Crown),
+                (FilterMode.Mine, "album.filter.mine", null),
+                (FilterMode.Cloud, "album.filter.cloud", DreamIconKind.Cloud),
+                (FilterMode.Favorites, "album.filter.favorites", DreamIconKind.StarFilled),
+                (FilterMode.Vanilla, "album.filter.vanilla", null),
+                (FilterMode.Modded, "album.filter.mods", null)
             };
 
-            int seasonMinW = 146;
-            int sumChipBase = 0;
-            foreach (var s in chipSpecs)
-                sumChipBase += s.BaseW;
+            string[] seasonSamples =
+            {
+                _helper.Translation.Get("album.filter.season_all"),
+                _helper.Translation.Get("album.filter.season_value", new { season = LocalizeSeason("spring") }),
+                _helper.Translation.Get("album.filter.season_value", new { season = LocalizeSeason("summer") }),
+                _helper.Translation.Get("album.filter.season_value", new { season = LocalizeSeason("fall") }),
+                _helper.Translation.Get("album.filter.season_value", new { season = LocalizeSeason("winter") })
+            };
+            int seasonW = 148;
+            foreach (string ss in seasonSamples)
+                seasonW = Math.Max(seasonW, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, ss, hasIcon: false, height: chipH, horizontalPad: 22));
 
-            int chipsTargetW = innerW - seasonMinW - chipGap * chipSpecs.Length;
-            float chipRatio = sumChipBase > chipsTargetW ? chipsTargetW / (float)sumChipBase : 1f;
             int cx = innerX;
+            int cy = chipStartY;
+            int maxChipRight = innerX + innerW;
 
             foreach (var spec in chipSpecs)
             {
-                int w = Math.Max(64, (int)(spec.BaseW * chipRatio));
-                _filterChips.Add((spec.Mode, spec.Key, spec.Icon, new Rectangle(cx, chipY, w, chipH)));
-                cx += w + chipGap;
+                string label = _helper.Translation.Get(spec.Key);
+                int w = Math.Max(70, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, label, hasIcon: spec.Icon.HasValue, height: chipH, horizontalPad: 20));
+                if (cx > innerX && cx + w > maxChipRight)
+                {
+                    cx = innerX;
+                    cy += chipH + chipGapY;
+                }
+
+                _filterChips.Add((spec.Mode, spec.Key, spec.Icon, new Rectangle(cx, cy, w, chipH)));
+                cx += w + chipGapX;
             }
 
-            int seasonW = Math.Clamp(innerX + innerW - cx, 110, 200);
-            _chipSeasonBounds = new Rectangle(innerX + innerW - seasonW, chipY, seasonW, chipH);
+            if (cx + seasonW <= maxChipRight)
+            {
+                _chipSeasonBounds = new Rectangle(maxChipRight - seasonW, cy, seasonW, chipH);
+            }
+            else
+            {
+                cy += chipH + chipGapY;
+                _chipSeasonBounds = new Rectangle(innerX, cy, Math.Min(seasonW, innerW), chipH);
+            }
+            _chipsBottomY = _chipSeasonBounds.Bottom;
 
-            // Pagination footer
+            // Pagination footer (dynamically measured to eliminate overlap & clipping)
             int pageY = yPositionOnScreen + height - 52;
-            int pageBtnW = 128;
-            _prevPageBounds = new Rectangle(xPositionOnScreen + width / 2 - 150 - pageBtnW, pageY, pageBtnW, 38);
-            _nextPageBounds = new Rectangle(xPositionOnScreen + width / 2 + 150, pageY, pageBtnW, 38);
+            string prevLabel = _helper.Translation.Get("album.prev");
+            string nextLabel = _helper.Translation.Get("album.next");
+            string pageSample = _helper.Translation.Get("album.page_full", new { current = Math.Max(10, TotalPages), total = Math.Max(10, TotalPages), count = Math.Max(99, _catalog.Entries.Count) });
+            int prevBtnW = Math.Max(118, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, prevLabel, hasIcon: true, height: 40, horizontalPad: 26));
+            int nextBtnW = Math.Max(118, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, nextLabel, hasIcon: true, height: 40, horizontalPad: 26));
+            int centerGap = Math.Max(220, (int)Math.Ceiling(Game1.smallFont.MeasureString(pageSample).X) + 36);
+            int totalPageW = prevBtnW + centerGap + nextBtnW;
+            int pageStartX = xPositionOnScreen + (width - totalPageW) / 2;
+            _prevPageBounds = new Rectangle(pageStartX, pageY, prevBtnW, 40);
+            _nextPageBounds = new Rectangle(pageStartX + prevBtnW + centerGap, pageY, nextBtnW, 40);
 
-            // Details View Layout (2 clean columns + bottom bar)
+            // Details View Bottom Bar (dynamically measured with Heart & Vote buttons)
             int detailBtnY = yPositionOnScreen + height - 66;
-            int backW = 132;
-            int favW = 148;
-            int secW = 138;
-            int visitW = Math.Clamp(innerW - backW - favW - secW - 36, 176, 260);
+            string backLbl = _helper.Translation.Get("album.details.back");
+            string favLbl = _helper.Translation.Get("album.details.favorited");
+            string heartLbl = _helper.Translation.Get("community.heart.hearted");
+            string voteLbl = _helper.Translation.Get("community.vote.voted", new { rem = 3, max = 3 });
+            string delLbl = _helper.Translation.Get("album.details.delete_button");
+            string repLbl = _helper.Translation.Get("album.details.report_button");
+            string visitLbl = _helper.Translation.Get("album.card.board_button");
+
+            int backW = Math.Max(96, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, backLbl, hasIcon: false, height: 44, horizontalPad: 22));
+            int favW = Math.Max(126, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, favLbl, hasIcon: true, height: 44, horizontalPad: 20));
+            int heartW = Math.Max(118, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, heartLbl, hasIcon: true, height: 44, horizontalPad: 20));
+            int voteW = Math.Max(140, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, voteLbl, hasIcon: true, height: 44, horizontalPad: 20));
+            int secW = Math.Max(
+                DreamUiTheme.MeasureButtonWidth(Game1.smallFont, delLbl, hasIcon: true, height: 44, horizontalPad: 20),
+                DreamUiTheme.MeasureButtonWidth(Game1.smallFont, repLbl, hasIcon: true, height: 44, horizontalPad: 20));
+            int visitW = Math.Max(168, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, visitLbl, hasIcon: true, height: 44, horizontalPad: 24));
+
+            int totalDetailBtnsW = backW + favW + heartW + voteW + secW + visitW + 5 * 8;
+            if (totalDetailBtnsW > innerW)
+            {
+                float r = (innerW - 5 * 8) / (float)(backW + favW + heartW + voteW + secW + visitW);
+                backW = Math.Max(82, (int)(backW * r));
+                favW = Math.Max(104, (int)(favW * r));
+                heartW = Math.Max(98, (int)(heartW * r));
+                voteW = Math.Max(112, (int)(voteW * r));
+                secW = Math.Max(96, (int)(secW * r));
+                visitW = Math.Max(140, innerW - 5 * 8 - backW - favW - heartW - voteW - secW);
+            }
 
             _detailBackBtnBounds = new Rectangle(innerX, detailBtnY, backW, 44);
             _detailVisitBtnBounds = new Rectangle(innerX + innerW - visitW, detailBtnY, visitW, 44);
-            _detailSecondaryActionBtnBounds = new Rectangle(_detailVisitBtnBounds.X - 10 - secW, detailBtnY, secW, 44);
-            _detailFavBtnBounds = new Rectangle(_detailSecondaryActionBtnBounds.X - 10 - favW, detailBtnY, favW, 44);
+            _detailSecondaryActionBtnBounds = new Rectangle(_detailVisitBtnBounds.X - 8 - secW, detailBtnY, secW, 44);
+            _detailVoteBtnBounds = new Rectangle(_detailSecondaryActionBtnBounds.X - 8 - voteW, detailBtnY, voteW, 44);
+            _detailHeartBtnBounds = new Rectangle(_detailVoteBtnBounds.X - 8 - heartW, detailBtnY, heartW, 44);
+            _detailFavBtnBounds = new Rectangle(_detailHeartBtnBounds.X - 8 - favW, detailBtnY, favW, 44);
 
             // Inline Code-Confirmed Deletion Modal
             int delModalW = Math.Clamp(width - 160, 520, 640);
@@ -594,26 +780,31 @@ namespace ValleyDreams.UI
             _tourLineBox.Y = _archetypeDescBounds.Bottom + 32;
             _tourLineBox.Width = lw;
 
-            // Right Column: Live Card Preview + Code Plaque Row + Hero Submit + Bottom Utility Row
+            // Right Column: Live Card Preview + Code Plaque Row + Hero Submit + Live Stats + Bottom Utility Row
             int cardTopY = topY + 32;
             int panelBottom = yPositionOnScreen + height - 24;
-            int belowCardH = 192;
-            int cardH = Math.Clamp(panelBottom - cardTopY - belowCardH, 210, 310);
+            int belowCardH = 212;
+            int cardH = Math.Clamp(panelBottom - cardTopY - belowCardH, 196, 290);
             _liveCardBounds = new Rectangle(rightX, cardTopY, rightW, cardH);
 
-            int codeRowY = _liveCardBounds.Bottom + 14;
+            int codeRowY = _liveCardBounds.Bottom + 12;
             int smallBtnW = 94;
             _newCodeBtnBounds = new Rectangle(rightX + rightW - smallBtnW, codeRowY, smallBtnW, 38);
             _copyMyCodeBtnBounds = new Rectangle(_newCodeBtnBounds.X - 8 - smallBtnW, codeRowY, smallBtnW, 38);
             _myCodePlaqueBounds = new Rectangle(rightX, codeRowY, Math.Max(130, _copyMyCodeBtnBounds.X - 8 - rightX), 38);
 
-            int primaryY = codeRowY + 48;
-            _primarySubmitBtnBounds = new Rectangle(rightX, primaryY, rightW, 52);
+            int primaryY = codeRowY + 46;
+            _primarySubmitBtnBounds = new Rectangle(rightX, primaryY, rightW, 48);
 
-            int utilY = _primarySubmitBtnBounds.Bottom + 36;
-            int halfUtilW = (rightW - 10) / 2;
-            _manageMyFarmsBtnBounds = new Rectangle(rightX, utilY, halfUtilW, 38);
-            _openExportsBtnBounds = new Rectangle(rightX + halfUtilW + 10, utilY, rightW - halfUtilW - 10, 38);
+            int utilY = panelBottom - 38;
+            int utilGap = 8;
+            int statsBtnW = Math.Max(134, DreamUiTheme.MeasureButtonWidth(Game1.smallFont, _helper.Translation.Get("community.stats.button"), hasIcon: true, height: 38, horizontalPad: 18));
+            int remainUtilW = Math.Max(180, rightW - statsBtnW - utilGap * 2);
+            int manageW = remainUtilW / 2;
+            int openExpW = remainUtilW - manageW;
+            _manageMyFarmsBtnBounds = new Rectangle(rightX, utilY, manageW, 38);
+            _myStatsBtnBounds = new Rectangle(_manageMyFarmsBtnBounds.Right + utilGap, utilY, statsBtnW, 38);
+            _openExportsBtnBounds = new Rectangle(_myStatsBtnBounds.Right + utilGap, utilY, openExpW, 38);
         }
 
         private void RebuildCardGrid()
@@ -623,20 +814,33 @@ namespace ValleyDreams.UI
             _gridRows = 2;
             _currentPage = Math.Clamp(_currentPage, 0, TotalPages - 1);
 
+            int gridX = xPositionOnScreen + 28;
+            int gridW = width - 56;
+            int gridY = (_chipsBottomY > 0 ? _chipsBottomY : _chipSeasonBounds.Bottom) + 10;
+
+            bool showHallBanner = (_filterMode == FilterMode.Winners || _filterMode == FilterMode.TopWeek) &&
+                                  _catalog.HallOfFame.Count > 0;
+            if (showHallBanner)
+            {
+                _hallOfFameBannerBounds = new Rectangle(gridX, gridY, gridW, 34);
+                gridY = _hallOfFameBannerBounds.Bottom + 10;
+            }
+            else
+            {
+                _hallOfFameBannerBounds = Rectangle.Empty;
+            }
+
             int startIdx = _currentPage * CardsPerPage;
             int count = Math.Min(CardsPerPage, _filteredEntries.Count - startIdx);
             if (count <= 0)
                 return;
 
-            int gridX = xPositionOnScreen + 28;
-            int gridY = _chipSeasonBounds.Bottom + 14;
-            int gridW = width - 56;
-            int gridH = _prevPageBounds.Y - gridY - 14;
+            int gridH = _prevPageBounds.Y - gridY - 12;
 
             int gapX = 16;
-            int gapY = 14;
+            int gapY = 12;
             int cardW = (gridW - gapX * (_gridCols - 1)) / _gridCols;
-            int cardH = Math.Max(188, (gridH - gapY * (_gridRows - 1)) / _gridRows);
+            int cardH = Math.Max(152, (gridH - gapY * (_gridRows - 1)) / _gridRows);
 
             for (int i = 0; i < count; i++)
             {
@@ -646,13 +850,13 @@ namespace ValleyDreams.UI
                 int y = gridY + row * (cardH + gapY);
 
                 var cardBounds = new Rectangle(x, y, cardW, cardH);
-                int pad = 12;
-                int previewH = Math.Clamp((int)(cardH * 0.50f), 92, 140);
+                int pad = 10;
+                int previewH = Math.Clamp((int)(cardH * 0.42f), 74, 118);
                 var previewBounds = new Rectangle(x + pad, y + pad, cardW - pad * 2, previewH);
                 var starBounds = new Rectangle(previewBounds.Right - 30, previewBounds.Y + 6, 24, 24);
 
-                int visitW = Math.Clamp(cardW / 3 + 12, 88, 118);
-                int visitH = 28;
+                int visitW = Math.Clamp(cardW / 3 + 12, 92, 124);
+                int visitH = 34;
                 var visitBounds = new Rectangle(x + cardW - pad - visitW, y + cardH - pad - visitH, visitW, visitH);
 
                 _cardLayouts.Add(new CardLayout
@@ -907,8 +1111,36 @@ namespace ValleyDreams.UI
                     }
                 }
             }
+            else if (_activeTab == 0 && _selectedDetailEntry != null)
+            {
+                DreamCatalogEntry dEntry = _selectedDetailEntry;
+                if (dEntry.IsCloudOrigin && _detailVoteBtnBounds.Contains(x, y))
+                {
+                    bool isOwn = dEntry.IsOwnedByPlayer || dEntry.IsLocalExport;
+                    bool isVisited = _catalog.IsVisited(dEntry.Snapshot.Id);
+                    if (isOwn)
+                    {
+                        _hoverTooltipTitle = _helper.Translation.Get("community.vote.button", new { rem = _catalog.RemainingWeeklyVotes, max = _catalog.MaxWeeklyVotes });
+                        _hoverTooltipSubtitle = _helper.Translation.Get("community.vote.own_tooltip");
+                        return;
+                    }
+                    if (!isVisited)
+                    {
+                        _hoverTooltipTitle = _helper.Translation.Get("community.vote.button", new { rem = _catalog.RemainingWeeklyVotes, max = _catalog.MaxWeeklyVotes });
+                        _hoverTooltipSubtitle = _helper.Translation.Get("community.vote.visit_first");
+                        return;
+                    }
+                }
+            }
             else if (_activeTab == 1)
             {
+                if (_myStatsBtnBounds.Contains(x, y))
+                {
+                    _hoverTooltipTitle = _helper.Translation.Get("community.stats.button");
+                    _hoverTooltipSubtitle = _helper.Translation.Get("community.stats.tooltip");
+                    return;
+                }
+
                 if (_newCodeBtnBounds.Contains(x, y) && _catalog.HasActiveBoundDreamForCurrentSave(out _))
                 {
                     _hoverTooltipTitle = _helper.Translation.Get("album.designer.new_short");
@@ -1054,7 +1286,7 @@ namespace ValleyDreams.UI
 
             if (_sortBtnBounds.Contains(x, y))
             {
-                _sortMode = (SortMode)(((int)_sortMode + 1) % 3);
+                _sortMode = (SortMode)(((int)_sortMode + 1) % 6);
                 _currentPage = 0;
                 ApplyFilterAndSort();
                 RebuildCardGrid();
@@ -1195,6 +1427,68 @@ namespace ValleyDreams.UI
             {
                 bool nowFav = _catalog.ToggleFavorite(entry.Snapshot.Id);
                 PlaySafeSound(nowFav ? "coin" : "smallSelect");
+                return;
+            }
+
+            if (entry.IsCloudOrigin && _detailHeartBtnBounds.Contains(x, y))
+            {
+                string code = entry.Snapshot.DreamCode;
+                string farmName = entry.Snapshot.FarmName;
+                PlaySafeSound("coin");
+                _submissionClient.ToggleHeartAsync(code, res =>
+                {
+                    if (res.Success && res.Meta != null)
+                    {
+                        entry.Community.CopyFrom(res.Meta);
+                        string msg = _helper.Translation.Get(
+                            res.Meta.MyHearted ? "community.heart.added" : "community.heart.removed",
+                            new { farm = farmName });
+                        Game1.addHUDMessage(new HUDMessage(msg, HUDMessage.achievement_type));
+                    }
+                    else if (!string.IsNullOrWhiteSpace(res.Message))
+                    {
+                        Game1.addHUDMessage(new HUDMessage(res.Message, HUDMessage.error_type));
+                    }
+                });
+                return;
+            }
+
+            if (entry.IsCloudOrigin && _detailVoteBtnBounds.Contains(x, y))
+            {
+                bool isOwn = entry.IsOwnedByPlayer || entry.IsLocalExport;
+                bool isVisited = _catalog.IsVisited(entry.Snapshot.Id);
+                if (isOwn)
+                {
+                    Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("community.vote.self_error"), HUDMessage.error_type));
+                    PlaySafeSound("cancel");
+                    return;
+                }
+
+                if (!isVisited)
+                {
+                    Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("community.vote.visit_first"), HUDMessage.newQuest_type));
+                    PlaySafeSound("cancel");
+                    return;
+                }
+
+                string code = entry.Snapshot.DreamCode;
+                string farmName = entry.Snapshot.FarmName;
+                PlaySafeSound("reward");
+                _submissionClient.ToggleWeeklyVoteAsync(code, res =>
+                {
+                    if (res.Success && res.Meta != null)
+                    {
+                        entry.Community.CopyFrom(res.Meta);
+                        string msg = _helper.Translation.Get(
+                            res.Meta.MyVoted ? "community.vote.added" : "community.vote.removed",
+                            new { farm = farmName, rem = _catalog.RemainingWeeklyVotes, max = _catalog.MaxWeeklyVotes });
+                        Game1.addHUDMessage(new HUDMessage(msg, HUDMessage.achievement_type));
+                    }
+                    else if (!string.IsNullOrWhiteSpace(res.Message))
+                    {
+                        Game1.addHUDMessage(new HUDMessage(res.Message, HUDMessage.error_type));
+                    }
+                });
                 return;
             }
 
@@ -1504,6 +1798,7 @@ namespace ValleyDreams.UI
                 if (isOnFarm)
                 {
                     PlaySafeSound("coin");
+                    exitThisMenu(playSound: false);
                     _submissionClient.SubmitCurrentFarm(
                         author,
                         message,
@@ -1539,6 +1834,45 @@ namespace ValleyDreams.UI
                 ApplyFilterAndSort();
                 RebuildCardGrid();
                 PlaySafeSound("smallSelect");
+                return;
+            }
+
+            if (_myStatsBtnBounds.Contains(x, y))
+            {
+                if (_isLoadingMyStats)
+                    return;
+
+                bool hasBound = _catalog.HasActiveBoundDreamForCurrentSave(out string statsCode);
+                string targetCode = hasBound ? statsCode : _myDreamCode;
+                if (string.IsNullOrWhiteSpace(targetCode) || (!hasBound && _catalog.FindOwnedRecord(targetCode) == null))
+                {
+                    _myLiveStatsMeta = null;
+                    _myLiveStatsError = _helper.Translation.Get("community.stats.none_bound");
+                    Game1.addHUDMessage(new HUDMessage(_myLiveStatsError, HUDMessage.newQuest_type));
+                    PlaySafeSound("cancel");
+                    return;
+                }
+
+                _isLoadingMyStats = true;
+                _myLiveStatsError = null;
+                PlaySafeSound("shwip");
+                _submissionClient.FetchFarmStatsAsync(targetCode, res =>
+                {
+                    _isLoadingMyStats = false;
+                    if (res.Success && res.Meta != null)
+                    {
+                        _myLiveStatsMeta = res.Meta.Clone();
+                        _myLiveStatsError = null;
+                        PlaySafeSound("coin");
+                    }
+                    else
+                    {
+                        _myLiveStatsMeta = null;
+                        _myLiveStatsError = res.Message;
+                        if (!string.IsNullOrWhiteSpace(res.Message))
+                            Game1.addHUDMessage(new HUDMessage(res.Message, HUDMessage.error_type));
+                    }
+                });
                 return;
             }
 
@@ -1824,11 +2158,11 @@ namespace ValleyDreams.UI
 
             DreamUiTheme.DrawStyledButton(
                 b, _exploreTabBounds, exploreLabel, Game1.smallFont, ButtonStyle.Tab,
-                _exploreTabBounds.Contains(mx, my), isSelected: _activeTab == 0, icon: DreamIconKind.Album, textScale: 0.86f);
+                _exploreTabBounds.Contains(mx, my), isSelected: _activeTab == 0, icon: DreamIconKind.Album, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _exportTabBounds, exportLabel, Game1.smallFont, ButtonStyle.Tab,
-                _exportTabBounds.Contains(mx, my), isSelected: _activeTab == 1, icon: DreamIconKind.StarFilled, textScale: 0.86f);
+                _exportTabBounds.Contains(mx, my), isSelected: _activeTab == 1, icon: DreamIconKind.StarFilled, textScale: 1f);
 
             bool cloudBusy = _submissionClient.IsFetchingCatalog;
             DreamUiTheme.DrawStyledButton(
@@ -1840,7 +2174,7 @@ namespace ValleyDreams.UI
                 !cloudBusy && _cloudCatalogBtnBounds.Contains(mx, my),
                 isDisabled: cloudBusy,
                 icon: DreamIconKind.Cloud,
-                textScale: 0.82f);
+                textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b,
@@ -1850,7 +2184,7 @@ namespace ValleyDreams.UI
                 ButtonStyle.Neutral,
                 _refreshBtnBounds.Contains(mx, my),
                 icon: DreamIconKind.Refresh,
-                textScale: 0.82f);
+                textScale: 1f);
 
             bool canDecor = CanUseFreeDecorHere;
             DreamUiTheme.DrawStyledButton(
@@ -1862,7 +2196,7 @@ namespace ValleyDreams.UI
                 canDecor && _decorQuickBtnBounds.Contains(mx, my),
                 isDisabled: !canDecor,
                 icon: DreamIconKind.Brush,
-                textScale: 0.80f);
+                textScale: 1f);
         }
 
         private void DrawExploreTab(SpriteBatch b, int mx, int my)
@@ -1875,36 +2209,39 @@ namespace ValleyDreams.UI
                     b,
                     Game1.smallFont,
                     _helper.Translation.Get("album.search.placeholder"),
-                    new Vector2(_searchBox.X + 14, _searchBox.Y + 12),
+                    new Vector2(_searchBox.X + 14, _searchBox.Y + 10),
                     _searchBox.Width - 28,
                     DreamUiTheme.InkSecondary,
-                    scale: 0.84f);
+                    scale: 1f);
             }
 
             DreamUiTheme.DrawStyledButton(
                 b, _findCodeBtnBounds, _helper.Translation.Get("album.search.code_button"),
-                Game1.smallFont, ButtonStyle.Primary, _findCodeBtnBounds.Contains(mx, my), icon: DreamIconKind.Zoom, textScale: 0.80f);
+                Game1.smallFont, ButtonStyle.Primary, _findCodeBtnBounds.Contains(mx, my), icon: DreamIconKind.Zoom, textScale: 1f);
 
             string sortText = _sortMode switch
             {
+                SortMode.Trending => _helper.Translation.Get("album.sort.trending"),
+                SortMode.TopWeek => _helper.Translation.Get("album.sort.top_week"),
+                SortMode.Hearts => _helper.Translation.Get("album.sort.hearts"),
                 SortMode.Alphabetical => _helper.Translation.Get("album.sort.az"),
                 SortMode.Favorites => _helper.Translation.Get("album.sort.favorites"),
                 _ => _helper.Translation.Get("album.sort.recent")
             };
             DreamUiTheme.DrawStyledButton(
                 b, _sortBtnBounds, sortText,
-                Game1.smallFont, ButtonStyle.Neutral, _sortBtnBounds.Contains(mx, my), textScale: 0.78f);
+                Game1.smallFont, ButtonStyle.Neutral, _sortBtnBounds.Contains(mx, my), textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _surpriseBtnBounds, _helper.Translation.Get("album.surprise.button"),
-                Game1.smallFont, ButtonStyle.Accent, _surpriseBtnBounds.Contains(mx, my), icon: DreamIconKind.Dice, textScale: 0.78f);
+                Game1.smallFont, ButtonStyle.Accent, _surpriseBtnBounds.Contains(mx, my), icon: DreamIconKind.Dice, textScale: 1f);
 
-            // Band 2 Row 2: Filter chips
+            // Band 3: Filter chips + Season
             foreach (var (mode, key, icon, rect) in _filterChips)
             {
                 DreamUiTheme.DrawStyledButton(
                     b, rect, _helper.Translation.Get(key),
-                    Game1.smallFont, ButtonStyle.Chip, rect.Contains(mx, my), isSelected: _filterMode == mode, icon: icon, textScale: 0.78f);
+                    Game1.smallFont, ButtonStyle.Chip, rect.Contains(mx, my), isSelected: _filterMode == mode, icon: icon, textScale: 1f);
             }
 
             string seasonChipText = _seasonFilterIdx == 0
@@ -1912,12 +2249,34 @@ namespace ValleyDreams.UI
                 : _helper.Translation.Get("album.filter.season_value", new { season = LocalizeSeason(SeasonCycle[_seasonFilterIdx]) }).ToString();
             DreamUiTheme.DrawStyledButton(
                 b, _chipSeasonBounds, seasonChipText,
-                Game1.smallFont, ButtonStyle.Chip, _chipSeasonBounds.Contains(mx, my), isSelected: _seasonFilterIdx != 0, textScale: 0.76f);
+                Game1.smallFont, ButtonStyle.Chip, _chipSeasonBounds.Contains(mx, my), isSelected: _seasonFilterIdx != 0, textScale: 1f);
+
+            // Hall of Fame Banner (shown on Winners / Top Week when available)
+            if (!_hallOfFameBannerBounds.IsEmpty && _catalog.HallOfFame.Count > 0)
+            {
+                WeeklyWinnerRecord latest = _catalog.HallOfFame[0];
+                DreamUiTheme.DrawPanelBox(
+                    b, _hallOfFameBannerBounds, new Color(255, 245, 206), DreamUiTheme.GoldAccent, borderThickness: 2, withShadow: false);
+                DreamPixelIcons.Draw(
+                    b, DreamIconKind.Crown,
+                    new Rectangle(_hallOfFameBannerBounds.X + 10, _hallOfFameBannerBounds.Y + (_hallOfFameBannerBounds.Height - 16) / 2, 16, 16),
+                    DreamUiTheme.AmberGold);
+                string hofText = _helper.Translation.Get("community.hall_of_fame_banner", new
+                {
+                    farm = latest.FarmName,
+                    author = latest.AuthorName,
+                    votes = latest.Votes
+                });
+                DreamUiTheme.DrawEllipsisText(
+                    b, Game1.smallFont, hofText,
+                    new Vector2(_hallOfFameBannerBounds.X + 34, _hallOfFameBannerBounds.Y + 4),
+                    _hallOfFameBannerBounds.Width - 46, DreamUiTheme.InkPrimary, scale: 1f);
+            }
 
             if (_cardLayouts.Count == 0)
             {
-                var emptyRect = new Rectangle(xPositionOnScreen + 80, yPositionOnScreen + height / 2 - 20, width - 160, 100);
-                DreamUiTheme.DrawWrappedText(b, Game1.dialogueFont, _helper.Translation.Get("album.empty"), emptyRect, DreamUiTheme.InkSecondary, maxLines: 3, scale: 0.90f);
+                var emptyRect = new Rectangle(xPositionOnScreen + 80, yPositionOnScreen + height / 2 - 20, width - 160, 110);
+                DreamUiTheme.DrawWrappedText(b, Game1.dialogueFont, _helper.Translation.Get("album.empty"), emptyRect, DreamUiTheme.InkSecondary, maxLines: 3, scale: 1f);
                 DrawCloudBannerIfActive(b);
                 return;
             }
@@ -1957,33 +2316,82 @@ namespace ValleyDreams.UI
                 placeholderText,
                 preserveFullImage: false);
 
-            // Top-left photo badges (House / Cloud / Mine)
+            // Top-left photo badges (Top 3 Rank / Crown / Mayor Pick / House / Mine / Cloud)
+            DreamCommunityMeta comm = entry.Community;
             int bx = drawPreview.X + 5;
             int by = drawPreview.Y + 5;
+            int maxBadgeRight = drawStar.X - 6;
 
-            if (entry.HasHouseInterior)
+            if (comm.WeeklyRank is >= 1 and <= 3)
             {
-                var hRect = new Rectangle(bx, by, 22, 20);
+                string rankText = $"#{comm.WeeklyRank}";
+                Color rankBg = comm.WeeklyRank switch
+                {
+                    1 => new Color(214, 152, 22),
+                    2 => new Color(130, 142, 156),
+                    _ => new Color(172, 102, 48)
+                };
+                Vector2 rsz = Game1.smallFont.MeasureString(rankText);
+                int rW = (int)Math.Ceiling(rsz.X) + 26;
+                if (bx + rW <= maxBadgeRight)
+                {
+                    var rRect = new Rectangle(bx, by, rW, 26);
+                    b.Draw(Game1.staminaRect, rRect, rankBg * 0.96f);
+                    DreamPixelIcons.Draw(b, DreamIconKind.Trophy, new Rectangle(rRect.X + 5, rRect.Y + 6, 14, 14), Color.White);
+                    DreamUiTheme.DrawCrispText(b, Game1.smallFont, rankText, new Vector2(rRect.X + 21, rRect.Y + (rRect.Height - rsz.Y) / 2f), Color.White, darkShadowForLightText: true);
+                    bx += rW + 4;
+                }
+            }
+
+            if (comm.WeeklyWins > 0 && bx + 26 <= maxBadgeRight)
+            {
+                var wRect = new Rectangle(bx, by, 26, 26);
+                b.Draw(Game1.staminaRect, wRect, new Color(202, 138, 18) * 0.96f);
+                DreamPixelIcons.Draw(b, DreamIconKind.Crown, new Rectangle(wRect.X + 5, wRect.Y + 5, 16, 16), new Color(255, 246, 188));
+                bx += 30;
+            }
+
+            if (comm.IsMayorPick)
+            {
+                string mayorText = _helper.Translation.Get("community.badge.mayor_pick");
+                int mW = (int)Math.Ceiling(Game1.smallFont.MeasureString(mayorText).X) + 14;
+                if (bx + mW <= maxBadgeRight)
+                {
+                    DrawBadge(b, new Rectangle(bx, by, mW, 26), mayorText, DreamUiTheme.PurpleAccent * 0.95f, Color.White, 1f);
+                    bx += mW + 4;
+                }
+            }
+
+            if (entry.HasHouseInterior && bx + 26 <= maxBadgeRight)
+            {
+                var hRect = new Rectangle(bx, by, 26, 26);
                 b.Draw(Game1.staminaRect, hRect, DreamUiTheme.GreenAction * 0.94f);
-                DreamPixelIcons.Draw(b, DreamIconKind.Home, new Rectangle(hRect.X + 4, hRect.Y + 3, 14, 14), Color.White);
-                bx += 25;
+                DreamPixelIcons.Draw(b, DreamIconKind.Home, new Rectangle(hRect.X + 5, hRect.Y + 5, 16, 16), Color.White);
+                bx += 30;
             }
 
             if (entry.IsOwnedByPlayer || entry.IsLocalExport)
             {
                 string mineText = _helper.Translation.Get("album.card.mine_badge");
-                int mW = (int)(Game1.smallFont.MeasureString(mineText).X * 0.70f) + 12;
-                DrawBadge(b, new Rectangle(bx, by, mW, 20), mineText, new Color(186, 114, 30), Color.White, 0.70f);
-                bx += mW + 4;
+                int mW = (int)Math.Ceiling(Game1.smallFont.MeasureString(mineText).X) + 14;
+                if (bx + mW <= maxBadgeRight)
+                {
+                    DrawBadge(b, new Rectangle(bx, by, mW, 26), mineText, new Color(186, 114, 30), Color.White, 1f);
+                    bx += mW + 4;
+                }
             }
             else if (entry.IsCloudOrigin)
             {
                 string cloudText = _helper.Translation.Get("cloud.badge");
-                int cW = (int)(Game1.smallFont.MeasureString(cloudText).X * 0.70f) + 24;
-                var cRect = new Rectangle(bx, by, cW, 20);
-                b.Draw(Game1.staminaRect, cRect, DreamUiTheme.CloudBlue * 0.95f);
-                DreamPixelIcons.Draw(b, DreamIconKind.Cloud, new Rectangle(cRect.X + 4, cRect.Y + 3, 13, 13), Color.White);
-                b.DrawString(Game1.smallFont, cloudText, new Vector2(cRect.X + 20, cRect.Y + 1), Color.White, 0f, Vector2.Zero, 0.70f, SpriteEffects.None, 0f);
+                Vector2 csz = Game1.smallFont.MeasureString(cloudText);
+                int cW = (int)Math.Ceiling(csz.X) + 28;
+                if (bx + cW <= maxBadgeRight)
+                {
+                    var cRect = new Rectangle(bx, by, cW, 26);
+                    b.Draw(Game1.staminaRect, cRect, DreamUiTheme.CloudBlue * 0.95f);
+                    DreamPixelIcons.Draw(b, DreamIconKind.Cloud, new Rectangle(cRect.X + 5, cRect.Y + 6, 14, 14), Color.White);
+                    DreamUiTheme.DrawCrispText(b, Game1.smallFont, cloudText, new Vector2(cRect.X + 22, cRect.Y + (cRect.Height - csz.Y) / 2f), Color.White, darkShadowForLightText: true);
+                }
             }
 
             // Favorite star top-right of photo
@@ -1998,50 +2406,85 @@ namespace ValleyDreams.UI
 
             // Season pill bottom-left of photo
             string seasonLabel = LocalizeSeason(snap.Season);
-            int sW = (int)(Game1.smallFont.MeasureString(seasonLabel).X * 0.70f) + 12;
-            DrawBadge(b, new Rectangle(drawPreview.X + 5, drawPreview.Bottom - 23, sW, 19), seasonLabel, GetSeasonColor(snap.Season), Color.White, 0.70f);
+            int sW = (int)Math.Ceiling(Game1.smallFont.MeasureString(seasonLabel).X) + 14;
+            DrawBadge(b, new Rectangle(drawPreview.X + 5, drawPreview.Bottom - 29, sW, 25), seasonLabel, GetSeasonColor(snap.Season), Color.White, 1f);
 
             // Visited stamp bottom-right of photo
             if (_catalog.IsVisited(snap.Id))
             {
                 string visitedText = _helper.Translation.Get("album.card.visited_badge");
-                int vW = (int)(Game1.smallFont.MeasureString(visitedText).X * 0.68f) + 20;
-                var vRect = new Rectangle(drawPreview.Right - vW - 5, drawPreview.Bottom - 23, vW, 19);
+                Vector2 vsz = Game1.smallFont.MeasureString(visitedText);
+                int vW = (int)Math.Ceiling(vsz.X) + 24;
+                var vRect = new Rectangle(drawPreview.Right - vW - 5, drawPreview.Bottom - 29, vW, 25);
                 b.Draw(Game1.staminaRect, vRect, DreamUiTheme.GreenAction * 0.94f);
-                DreamPixelIcons.Draw(b, DreamIconKind.Check, new Rectangle(vRect.X + 3, vRect.Y + 3, 13, 13), Color.White);
-                b.DrawString(Game1.smallFont, visitedText, new Vector2(vRect.X + 18, vRect.Y + 1), Color.White, 0f, Vector2.Zero, 0.68f, SpriteEffects.None, 0f);
+                DreamPixelIcons.Draw(b, DreamIconKind.Check, new Rectangle(vRect.X + 4, vRect.Y + 6, 14, 14), Color.White);
+                DreamUiTheme.DrawCrispText(b, Game1.smallFont, visitedText, new Vector2(vRect.X + 20, vRect.Y + (vRect.Height - vsz.Y) / 2f), Color.White, darkShadowForLightText: true);
             }
 
-            // Bottom info zone inside card (generous 12px padding + stamp medallion right)
-            int infoX = drawCard.X + 12;
-            int infoW = drawCard.Width - 24;
-            int curY = drawPreview.Bottom + 8;
+            // Bottom info zone inside card (clean 10px padding + stamp medallion right, zero overlap with footer)
+            int infoX = drawCard.X + 10;
+            int infoW = drawCard.Width - 20;
+            int curY = drawPreview.Bottom + 6;
 
             // Small crisp postal stamp medallion aligned top-right of text zone
             int stampBox = 26;
-            Rectangle stampMed = new(drawCard.Right - 12 - stampBox, curY, stampBox, stampBox);
+            Rectangle stampMed = new(drawCard.Right - 10 - stampBox, curY, stampBox, stampBox);
             b.Draw(Game1.staminaRect, new Rectangle(stampMed.X - 1, stampMed.Y - 1, stampMed.Width + 2, stampMed.Height + 2), palette.InnerBorder);
             b.Draw(Game1.staminaRect, stampMed, palette.StampMedallionBg);
             Texture2D? stampTex = DreamCardRenderer.GetStampTexture(snap.CardStampId);
             if (stampTex != null && !stampTex.IsDisposed)
                 b.Draw(stampTex, new Rectangle(stampMed.X + 3, stampMed.Y + 3, stampBox - 6, stampBox - 6), Color.White);
 
-            int textMaxW = Math.Max(80, infoW - stampBox - 10);
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, snap.FarmName, new Vector2(infoX, curY - 1), textMaxW, palette.TitleColor, scale: 0.92f);
-            curY += 23;
+            int textMaxW = Math.Max(80, infoW - stampBox - 8);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, snap.FarmName, new Vector2(infoX, curY), textMaxW, palette.TitleColor, scale: 1f);
+            curY += 25;
 
-            string authorMeta = $"@{snap.AuthorName} · {LocalizeFarmType(snap.FarmTypeId)}";
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, authorMeta, new Vector2(infoX, curY), infoW, palette.AccentTextColor, scale: 0.76f);
-            curY += 21;
-
-            if (curY + 22 < drawVisit.Y - 4)
+            if (curY + 22 <= drawVisit.Y - 4)
             {
-                DreamCardRenderer.DrawTagChips(b, infoX, curY, infoW, snap.CardTags, palette, LocalizeTag, 0.68f);
+                string authorLabel = _helper.Translation.Get("album.card.author", new { author = snap.AuthorName });
+                string authorMeta = $"{authorLabel} · {LocalizeFarmType(snap.FarmTypeId)}";
+
+                // Draw compact community counters right-aligned on author row when present
+                int rightStatsW = 0;
+                if (entry.IsCloudOrigin && (comm.HeartsCount > 0 || comm.WeeklyVotes > 0))
+                {
+                    int sx = drawCard.Right - 10;
+                    if (comm.WeeklyVotes > 0)
+                    {
+                        string vStr = comm.WeeklyVotes.ToString();
+                        int vw = (int)Math.Ceiling(Game1.smallFont.MeasureString(vStr).X);
+                        sx -= vw;
+                        DreamUiTheme.DrawCrispText(b, Game1.smallFont, vStr, new Vector2(sx, curY), DreamUiTheme.AmberGold);
+                        sx -= 17;
+                        DreamPixelIcons.Draw(b, DreamIconKind.Trophy, new Rectangle(sx, curY + 5, 14, 14), DreamUiTheme.AmberGold);
+                        sx -= 8;
+                    }
+                    if (comm.HeartsCount > 0)
+                    {
+                        string hStr = comm.HeartsCount.ToString();
+                        int hw = (int)Math.Ceiling(Game1.smallFont.MeasureString(hStr).X);
+                        sx -= hw;
+                        DreamUiTheme.DrawCrispText(b, Game1.smallFont, hStr, new Vector2(sx, curY), DreamUiTheme.RoseHeart);
+                        sx -= 17;
+                        DreamPixelIcons.Draw(b, DreamIconKind.HeartFilled, new Rectangle(sx, curY + 5, 14, 14), DreamUiTheme.RoseHeart);
+                        sx -= 6;
+                    }
+                    rightStatsW = (drawCard.Right - 10) - sx;
+                }
+
+                int authorMaxW = Math.Max(80, infoW - rightStatsW);
+                DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, authorMeta, new Vector2(infoX, curY), authorMaxW, palette.AccentTextColor, scale: 1f);
+                curY += 26;
+            }
+
+            if (drawCard.Height >= 225 && curY + 28 < drawVisit.Y - 4)
+            {
+                DreamCardRenderer.DrawTagChips(b, infoX, curY, infoW, snap.CardTags, palette, LocalizeTag, 1f);
             }
 
             // Bottom row: High-contrast DreamCode plaque left + Visit button right
-            int plaqueW = Math.Max(108, drawVisit.X - infoX - 8);
-            DreamCardRenderer.DrawCodePlaque(b, new Rectangle(infoX, drawVisit.Y + 1, plaqueW, drawVisit.Height - 2), snap.DreamCode, palette, 0.76f);
+            int plaqueW = Math.Max(118, drawVisit.X - infoX - 8);
+            DreamCardRenderer.DrawCodePlaque(b, new Rectangle(infoX, drawVisit.Y, plaqueW, drawVisit.Height), snap.DreamCode, palette, 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b,
@@ -2051,7 +2494,7 @@ namespace ValleyDreams.UI
                 ButtonStyle.Action,
                 card.VisitButtonBounds.Contains(mx, my),
                 icon: DreamIconKind.Bus,
-                textScale: 0.76f);
+                textScale: 1f);
         }
 
         private void DrawDetailModal(SpriteBatch b, DreamCatalogEntry entry, int mx, int my)
@@ -2089,12 +2532,12 @@ namespace ValleyDreams.UI
 
             // Season & Cloud/Mine badges top-left of big photo
             string seasonLabel = LocalizeSeason(snap.Season);
-            int sw = (int)(Game1.smallFont.MeasureString(seasonLabel).X * 0.80f) + 16;
-            DrawBadge(b, new Rectangle(_detailPhotoBounds.X + 8, _detailPhotoBounds.Y + 8, sw, 24), seasonLabel, GetSeasonColor(snap.Season), Color.White, 0.80f);
+            int sw = (int)Math.Ceiling(Game1.smallFont.MeasureString(seasonLabel).X) + 18;
+            DrawBadge(b, new Rectangle(_detailPhotoBounds.X + 8, _detailPhotoBounds.Y + 8, sw, 28), seasonLabel, GetSeasonColor(snap.Season), Color.White, 1f);
 
             // Overlay Zoom button bottom-right of photo
-            int zoomW = 148;
-            _detailZoomBtnBounds = new Rectangle(_detailPhotoBounds.Right - zoomW - 8, _detailPhotoBounds.Bottom - 36, zoomW, 30);
+            int zoomW = 166;
+            _detailZoomBtnBounds = new Rectangle(_detailPhotoBounds.Right - zoomW - 8, _detailPhotoBounds.Bottom - 40, zoomW, 34);
             if (previewTex != null && !previewTex.IsDisposed)
             {
                 DreamUiTheme.DrawStyledButton(
@@ -2105,12 +2548,12 @@ namespace ValleyDreams.UI
                     ButtonStyle.Primary,
                     _detailZoomBtnBounds.Contains(mx, my),
                     icon: DreamIconKind.Zoom,
-                    textScale: 0.76f);
+                    textScale: 1f);
             }
 
             // Welcome message parchment card below photo
             int msgY = _detailPhotoBounds.Bottom + 14;
-            int msgH = Math.Max(62, panelY + panelH - innerPad - 46 - msgY);
+            int msgH = Math.Max(66, panelY + panelH - innerPad - 48 - msgY);
             var msgBox = new Rectangle(lx, msgY, leftW, msgH);
             DreamUiTheme.DrawPanelBox(b, msgBox, DreamUiTheme.CardCream, palette.InnerBorder, borderThickness: 2, withShadow: false);
             DreamUiTheme.DrawWrappedText(
@@ -2120,14 +2563,14 @@ namespace ValleyDreams.UI
                 new Rectangle(msgBox.X + 12, msgBox.Y + 8, msgBox.Width - 24, msgBox.Height - 14),
                 DreamUiTheme.InkPrimary,
                 maxLines: 3,
-                scale: 0.84f);
+                scale: 1f);
 
             // Large DreamCode plaque + Copy button at bottom of left column
             int codeY = msgBox.Bottom + 10;
-            int copyBtnW = 128;
-            _detailCopyCodeInlineBtnBounds = new Rectangle(lx + leftW - copyBtnW, codeY, copyBtnW, 34);
-            var plaqueRect = new Rectangle(lx, codeY, leftW - copyBtnW - 10, 34);
-            DreamCardRenderer.DrawCodePlaque(b, plaqueRect, snap.DreamCode, palette, 0.90f);
+            int copyBtnW = 142;
+            _detailCopyCodeInlineBtnBounds = new Rectangle(lx + leftW - copyBtnW, codeY, copyBtnW, 36);
+            var plaqueRect = new Rectangle(lx, codeY, leftW - copyBtnW - 10, 36);
+            DreamCardRenderer.DrawCodePlaque(b, plaqueRect, snap.DreamCode, palette, 1f);
             DreamUiTheme.DrawStyledButton(
                 b,
                 _detailCopyCodeInlineBtnBounds,
@@ -2136,36 +2579,90 @@ namespace ValleyDreams.UI
                 ButtonStyle.Cloud,
                 _detailCopyCodeInlineBtnBounds.Contains(mx, my),
                 icon: DreamIconKind.Album,
-                textScale: 0.80f);
+                textScale: 1f);
 
             // RIGHT COLUMN (~46%): Title + Host/Style Block + 2x3 Summary Grid + Mods Box
             int curY = panelY + 14;
-            DreamUiTheme.DrawEllipsisText(b, Game1.dialogueFont, snap.FarmName, new Vector2(rightX, curY), Math.Max(140, rightW - 56), palette.TitleColor, scale: 0.92f);
-            curY += 42;
+            DreamUiTheme.DrawEllipsisText(b, Game1.dialogueFont, snap.FarmName, new Vector2(rightX, curY), Math.Max(140, rightW - 56), palette.TitleColor, scale: 1f);
+            curY += 46;
 
             // Block 1: Host & Style
             string archKey = $"host.archetype.{DreamHostAppearance.NormalizeArchetype(snap.HostAppearance?.PersonalityArchetype)}";
-            string hostBlockLine1 = $"@{snap.AuthorName}  ·  {LocalizeFarmType(snap.FarmTypeId)}";
+            string hostAuthor = _helper.Translation.Get("album.card.author", new { author = snap.AuthorName });
+            string hostBlockLine1 = $"{hostAuthor}  ·  {LocalizeFarmType(snap.FarmTypeId)}";
             string hostBlockLine2 = $"{_helper.Translation.Get("album.details.section_host")}: {_helper.Translation.Get(archKey)}";
 
             var hostBox = new Rectangle(rightX, curY, rightW, 64);
             DreamUiTheme.DrawPanelBox(b, hostBox, DreamUiTheme.CardCream, palette.InnerBorder, borderThickness: 2, withShadow: false);
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, hostBlockLine1, new Vector2(hostBox.X + 10, hostBox.Y + 7), hostBox.Width - 20, DreamUiTheme.InkPrimary, scale: 0.84f);
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, hostBlockLine2, new Vector2(hostBox.X + 10, hostBox.Y + 34), hostBox.Width - 20, DreamUiTheme.InkSecondary, scale: 0.78f);
-            curY = hostBox.Bottom + 10;
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, hostBlockLine1, new Vector2(hostBox.X + 10, hostBox.Y + 5), hostBox.Width - 20, DreamUiTheme.InkPrimary, scale: 1f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, hostBlockLine2, new Vector2(hostBox.X + 10, hostBox.Y + 33), hostBox.Width - 20, DreamUiTheme.InkSecondary, scale: 1f);
+            curY = hostBox.Bottom + 8;
 
-            int tagsH = DreamCardRenderer.DrawTagChips(b, rightX, curY, rightW, snap.CardTags, palette, LocalizeTag, 0.74f);
+            // Community Strip (Visits, Hearts, Weekly Votes & Kudos Badges for Cloud Farms)
+            if (entry.IsCloudOrigin)
+            {
+                DreamCommunityMeta comm = entry.Community;
+                bool hasKudos = comm.TotalKudos > 0;
+                int commBoxH = hasKudos ? 62 : 34;
+                var commBox = new Rectangle(rightX, curY, rightW, commBoxH);
+                DreamUiTheme.DrawPanelBox(b, commBox, DreamUiTheme.CardCream, palette.InnerBorder, borderThickness: 2, withShadow: false);
+
+                int cx = commBox.X + 10;
+                int row1Y = commBox.Y + 4;
+
+                void DrawCommCounter(DreamIconKind icon, Color tint, string text)
+                {
+                    Vector2 sz = Game1.smallFont.MeasureString(text);
+                    if (cx + 20 + sz.X > commBox.Right - 8)
+                        return;
+                    DreamPixelIcons.Draw(b, icon, new Rectangle(cx, row1Y + 5, 14, 14), tint);
+                    DreamUiTheme.DrawCrispText(b, Game1.smallFont, text, new Vector2(cx + 18, row1Y), DreamUiTheme.InkPrimary);
+                    cx += 18 + (int)Math.Ceiling(sz.X) + 14;
+                }
+
+                DrawCommCounter(DreamIconKind.Eye, DreamUiTheme.TealAction, comm.VisitsCount.ToString());
+                DrawCommCounter(DreamIconKind.HeartFilled, DreamUiTheme.RoseHeart, comm.HeartsCount.ToString());
+                DrawCommCounter(DreamIconKind.Trophy, DreamUiTheme.AmberGold, comm.WeeklyVotes.ToString());
+                if (comm.WeeklyRank > 0)
+                    DrawCommCounter(DreamIconKind.Crown, DreamUiTheme.AmberGold, $"#{comm.WeeklyRank}");
+
+                if (hasKudos)
+                {
+                    int kx = commBox.X + 10;
+                    int ky = commBox.Y + 32;
+                    var kudosList = new (string Key, int Count)[]
+                    {
+                        ("community.kudos.short.cozy", comm.KudosCozy),
+                        ("community.kudos.short.interior", comm.KudosInterior),
+                        ("community.kudos.short.creative", comm.KudosCreative),
+                        ("community.kudos.short.detail", comm.KudosDetail)
+                    };
+                    foreach (var (kKey, kCount) in kudosList)
+                    {
+                        if (kCount <= 0) continue;
+                        string kText = $"{_helper.Translation.Get(kKey)} {kCount}";
+                        int kw = (int)Math.Ceiling(Game1.smallFont.MeasureString(kText).X) + 14;
+                        if (kx + kw > commBox.Right - 8) break;
+                        DrawBadge(b, new Rectangle(kx, ky, kw, 24), kText, DreamUiTheme.PurpleAccent * 0.90f, Color.White, 1f);
+                        kx += kw + 6;
+                    }
+                }
+
+                curY = commBox.Bottom + 8;
+            }
+
+            int tagsH = DreamCardRenderer.DrawTagChips(b, rightX, curY, rightW, snap.CardTags, palette, LocalizeTag, 1f);
             if (tagsH > 0)
-                curY += tagsH + 10;
+                curY += tagsH + 8;
 
             // Block 2: 2x3 Visual Summary Pills
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.details.section_summary"), new Vector2(rightX, curY), rightW, palette.AccentTextColor, scale: 0.80f);
-            curY += 22;
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.details.section_summary"), new Vector2(rightX, curY), rightW, palette.AccentTextColor, scale: 1f);
+            curY += 26;
 
             int pillGapX = 8;
             int pillGapY = 7;
             int pillW = (rightW - pillGapX) / 2;
-            int pillH = 29;
+            int pillH = 32;
 
             int decorTotal = (snap.FreeDecor?.Count ?? 0) + (snap.HouseInterior?.FreeDecor?.Count ?? 0);
             if (snap.ShedInteriors != null)
@@ -2210,7 +2707,7 @@ namespace ValleyDreams.UI
                 DreamUiTheme.DrawWrappedText(
                     b, Game1.smallFont, vanillaLine,
                     new Rectangle(modsBox.X + 10, modsBox.Y + 8, modsBox.Width - 20, modsBox.Height - 14),
-                    DreamUiTheme.GreenAction, maxLines: 3, scale: 0.78f);
+                    DreamUiTheme.GreenAction, maxLines: 3, scale: 1f);
             }
             else
             {
@@ -2222,13 +2719,13 @@ namespace ValleyDreams.UI
                 DreamUiTheme.DrawWrappedText(
                     b, Game1.smallFont, modsSummary,
                     new Rectangle(modsBox.X + 10, modsBox.Y + 8, modsBox.Width - 20, modsBox.Height - 14),
-                    DreamUiTheme.InkPrimary, maxLines: 3, scale: 0.75f);
+                    DreamUiTheme.InkPrimary, maxLines: 3, scale: 1f);
             }
 
             // BOTTOM ACTION BAR (zero overlap)
             DreamUiTheme.DrawStyledButton(
                 b, _detailBackBtnBounds, _helper.Translation.Get("album.details.back"),
-                Game1.smallFont, ButtonStyle.Neutral, _detailBackBtnBounds.Contains(mx, my), textScale: 0.84f);
+                Game1.smallFont, ButtonStyle.Neutral, _detailBackBtnBounds.Contains(mx, my), textScale: 1f);
 
             bool isFav = _catalog.IsFavorite(snap.Id);
             DreamUiTheme.DrawStyledButton(
@@ -2236,14 +2733,38 @@ namespace ValleyDreams.UI
                 _helper.Translation.Get(isFav ? "album.details.favorited" : "album.details.favorite"),
                 Game1.smallFont, isFav ? ButtonStyle.Primary : ButtonStyle.Secondary,
                 _detailFavBtnBounds.Contains(mx, my), isSelected: isFav,
-                icon: isFav ? DreamIconKind.StarFilled : DreamIconKind.StarOutline, textScale: 0.82f);
+                icon: isFav ? DreamIconKind.StarFilled : DreamIconKind.StarOutline, textScale: 1f);
+
+            if (entry.IsCloudOrigin)
+            {
+                DreamCommunityMeta comm = entry.Community;
+                DreamUiTheme.DrawStyledButton(
+                    b, _detailHeartBtnBounds,
+                    _helper.Translation.Get(comm.MyHearted ? "community.heart.hearted" : "community.heart.button"),
+                    Game1.smallFont, comm.MyHearted ? ButtonStyle.Danger : ButtonStyle.Secondary,
+                    _detailHeartBtnBounds.Contains(mx, my), isSelected: comm.MyHearted,
+                    icon: comm.MyHearted ? DreamIconKind.HeartFilled : DreamIconKind.HeartOutline,
+                    textScale: 1f,
+                    iconTintOverride: comm.MyHearted ? Color.White : DreamUiTheme.RoseHeart);
+
+                bool isOwnFarm = entry.IsOwnedByPlayer || entry.IsLocalExport;
+                bool canVote = !isOwnFarm && _catalog.IsVisited(snap.Id);
+                string voteText = _helper.Translation.Get(
+                    comm.MyVoted ? "community.vote.voted" : "community.vote.button",
+                    new { rem = _catalog.RemainingWeeklyVotes, max = _catalog.MaxWeeklyVotes });
+                DreamUiTheme.DrawStyledButton(
+                    b, _detailVoteBtnBounds, voteText,
+                    Game1.smallFont, comm.MyVoted ? ButtonStyle.Accent : ButtonStyle.Primary,
+                    canVote && _detailVoteBtnBounds.Contains(mx, my), isSelected: comm.MyVoted,
+                    isDisabled: !canVote, icon: DreamIconKind.Trophy, textScale: 1f);
+            }
 
             if (entry.IsOwnedByPlayer || entry.IsLocalExport)
             {
                 DreamUiTheme.DrawStyledButton(
                     b, _detailSecondaryActionBtnBounds, _helper.Translation.Get("album.details.delete_button"),
                     Game1.smallFont, ButtonStyle.Danger, _detailSecondaryActionBtnBounds.Contains(mx, my),
-                    icon: DreamIconKind.Trash, textScale: 0.82f);
+                    icon: DreamIconKind.Trash, textScale: 1f);
             }
             else if (entry.IsCloudOrigin)
             {
@@ -2259,13 +2780,13 @@ namespace ValleyDreams.UI
                     b, _detailSecondaryActionBtnBounds, repLabel,
                     Game1.smallFont, awaitingConfirm ? ButtonStyle.Danger : ButtonStyle.Secondary,
                     !alreadyReported && _detailSecondaryActionBtnBounds.Contains(mx, my),
-                    isDisabled: alreadyReported, icon: DreamIconKind.Flag, textScale: 0.80f);
+                    isDisabled: alreadyReported, icon: DreamIconKind.Flag, textScale: 1f);
             }
 
             DreamUiTheme.DrawStyledButton(
                 b, _detailVisitBtnBounds, _helper.Translation.Get("album.card.board_button"),
                 Game1.smallFont, ButtonStyle.Action, _detailVisitBtnBounds.Contains(mx, my),
-                icon: DreamIconKind.Bus, textScale: 0.88f);
+                icon: DreamIconKind.Bus, textScale: 1f);
         }
 
         private void DrawMapZoomOverlay(SpriteBatch b, DreamCatalogEntry entry)
@@ -2282,18 +2803,18 @@ namespace ValleyDreams.UI
 
             DreamUiTheme.DrawPanelBox(b, new Rectangle(boxX, boxY, boxW, boxH), DreamUiTheme.ParchmentMain, DreamUiTheme.WoodBorder, borderThickness: 4, withShadow: true);
 
-            string header = $"{entry.Snapshot.FarmName}  ·  @{entry.Snapshot.AuthorName}  ·  {entry.Snapshot.DreamCode}";
-            DreamUiTheme.DrawEllipsisText(b, Game1.dialogueFont, header, new Vector2(boxX + 20, boxY + 10), boxW - 40, DreamUiTheme.InkPrimary, scale: 0.86f);
+            string header = $"{entry.Snapshot.FarmName}  ·  {entry.Snapshot.AuthorName}  ·  {entry.Snapshot.DreamCode}";
+            DreamUiTheme.DrawEllipsisText(b, Game1.dialogueFont, header, new Vector2(boxX + 20, boxY + 10), boxW - 40, DreamUiTheme.InkPrimary, scale: 1f);
 
-            var imgRect = new Rectangle(boxX + 18, boxY + 54, boxW - 36, boxH - 94);
+            var imgRect = new Rectangle(boxX + 18, boxY + 58, boxW - 36, boxH - 100);
             DreamCardThemePalette pal = DreamCardRenderer.GetPalette(entry.Snapshot.CardThemeId);
             DreamCardRenderer.DrawPolaroidPreview(
                 b, imgRect, entry.GetPreviewTexture(_monitor), pal,
                 _helper.Translation.Get("album.card.no_preview"), preserveFullImage: true);
 
             string hint = _helper.Translation.Get("album.details.zoom_hint");
-            Vector2 hsz = Game1.smallFont.MeasureString(hint) * 0.82f;
-            b.DrawString(Game1.smallFont, hint, new Vector2(boxX + (boxW - hsz.X) / 2f, boxY + boxH - 32), DreamUiTheme.InkSecondary, 0f, Vector2.Zero, 0.82f, SpriteEffects.None, 0f);
+            Vector2 hsz = Game1.smallFont.MeasureString(hint);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, hint, new Vector2(boxX + (boxW - hsz.X) / 2f, boxY + boxH - 34), DreamUiTheme.InkSecondary);
         }
 
         private void DrawDeleteConfirmModal(SpriteBatch b, DreamCatalogEntry entry, int mx, int my)
@@ -2321,39 +2842,39 @@ namespace ValleyDreams.UI
             curY += 44;
 
             string farmHeader = $"{entry.Snapshot.FarmName}  [{entry.Snapshot.DreamCode}]";
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, farmHeader, new Vector2(innerX, curY + 5), Math.Max(160, innerW - _delCopyCodeBtnBounds.Width - 14), DreamUiTheme.InkPrimary, scale: 0.90f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, farmHeader, new Vector2(innerX, curY + 4), Math.Max(160, innerW - _delCopyCodeBtnBounds.Width - 14), DreamUiTheme.InkPrimary, scale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _delCopyCodeBtnBounds, _helper.Translation.Get("album.details.copy_code"),
-                Game1.smallFont, ButtonStyle.Cloud, _delCopyCodeBtnBounds.Contains(mx, my), icon: DreamIconKind.Album, textScale: 0.78f);
+                Game1.smallFont, ButtonStyle.Cloud, _delCopyCodeBtnBounds.Contains(mx, my), icon: DreamIconKind.Album, textScale: 1f);
 
             curY += 44;
 
             DreamUiTheme.DrawWrappedText(
                 b, Game1.smallFont,
                 _helper.Translation.Get("album.delete.prompt", new { code = entry.Snapshot.DreamCode }),
-                new Rectangle(innerX, curY, innerW, 64),
-                DreamUiTheme.InkSecondary, maxLines: 3, scale: 0.84f);
+                new Rectangle(innerX, curY, innerW, 74),
+                DreamUiTheme.InkSecondary, maxLines: 3, scale: 1f);
 
             _deleteConfirmBox.Draw(b, drawShadow: false);
             if (string.IsNullOrEmpty(_deleteConfirmBox.Text) && !_deleteConfirmBox.Selected)
             {
                 DreamUiTheme.DrawEllipsisText(
                     b, Game1.smallFont, _helper.Translation.Get("album.delete.placeholder"),
-                    new Vector2(_deleteConfirmBox.X + 12, _deleteConfirmBox.Y + 12),
-                    _deleteConfirmBox.Width - 24, DreamUiTheme.InkSecondary, scale: 0.82f);
+                    new Vector2(_deleteConfirmBox.X + 12, _deleteConfirmBox.Y + 10),
+                    _deleteConfirmBox.Width - 24, DreamUiTheme.InkSecondary, scale: 1f);
             }
 
             bool isMatch = DreamDeletionService.IsConfirmationMatch(entry.Snapshot.DreamCode, _deleteConfirmBox.Text);
 
             DreamUiTheme.DrawStyledButton(
                 b, _delCancelBtnBounds, _helper.Translation.Get("album.delete.cancel"),
-                Game1.smallFont, ButtonStyle.Neutral, _delCancelBtnBounds.Contains(mx, my), textScale: 0.84f);
+                Game1.smallFont, ButtonStyle.Neutral, _delCancelBtnBounds.Contains(mx, my), textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _delConfirmBtnBounds, _helper.Translation.Get("album.delete.confirm"),
                 Game1.smallFont, ButtonStyle.Danger, isMatch && _delConfirmBtnBounds.Contains(mx, my),
-                isDisabled: !isMatch, icon: DreamIconKind.Trash, textScale: 0.84f);
+                isDisabled: !isMatch, icon: DreamIconKind.Trash, textScale: 1f);
         }
 
         private void DrawDesignerTab(SpriteBatch b, int mx, int my)
@@ -2371,11 +2892,11 @@ namespace ValleyDreams.UI
             // Sub-tab buttons inside left column
             DreamUiTheme.DrawStyledButton(
                 b, _subTabCardBounds, _helper.Translation.Get("album.designer.subtab_card"),
-                Game1.smallFont, ButtonStyle.Tab, _subTabCardBounds.Contains(mx, my), isSelected: _designerSubTab == 0, icon: DreamIconKind.Album, textScale: 0.82f);
+                Game1.smallFont, ButtonStyle.Tab, _subTabCardBounds.Contains(mx, my), isSelected: _designerSubTab == 0, icon: DreamIconKind.Album, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _subTabHostBounds, _helper.Translation.Get("album.designer.subtab_host"),
-                Game1.smallFont, ButtonStyle.Tab, _subTabHostBounds.Contains(mx, my), isSelected: _designerSubTab == 1, icon: DreamIconKind.Music, textScale: 0.82f);
+                Game1.smallFont, ButtonStyle.Tab, _subTabHostBounds.Contains(mx, my), isSelected: _designerSubTab == 1, icon: DreamIconKind.Music, textScale: 1f);
 
             if (_designerSubTab == 0)
                 DrawDesignerCardSubTab(b, mx, my);
@@ -2383,18 +2904,20 @@ namespace ValleyDreams.UI
                 DrawDesignerHostSubTab(b, mx, my);
 
             // RIGHT COLUMN: Live Preview + Code Plaque Row + Hero Submit + Bottom Utility Row
-            DreamUiTheme.DrawEllipsisText(
-                b, Game1.smallFont, _helper.Translation.Get("album.designer.live_preview"),
-                new Vector2(_liveCardBounds.X, _liveCardBounds.Y - 26),
-                Math.Max(140, _liveCardBounds.Width - 190), DreamUiTheme.TealAction, scale: 0.88f);
-
             bool cloudOn = _submissionClient.IsCloudOnlineEnabled;
             string srvLabel = _helper.Translation.Get(cloudOn ? "album.designer.server_connected" : "album.designer.server_offline");
-            int srvW = (int)(Game1.smallFont.MeasureString(srvLabel).X * 0.72f) + 28;
-            var srvRect = new Rectangle(_liveCardBounds.Right - srvW, _liveCardBounds.Y - 26, srvW, 22);
+            Vector2 srvSz = Game1.smallFont.MeasureString(srvLabel);
+            int srvW = (int)Math.Ceiling(srvSz.X) + 32;
+            var srvRect = new Rectangle(_liveCardBounds.Right - srvW, _liveCardBounds.Y - 30, srvW, 26);
+
+            DreamUiTheme.DrawEllipsisText(
+                b, Game1.smallFont, _helper.Translation.Get("album.designer.live_preview"),
+                new Vector2(_liveCardBounds.X, _liveCardBounds.Y - 29),
+                Math.Max(120, srvRect.X - _liveCardBounds.X - 10), DreamUiTheme.TealAction, scale: 1f);
+
             b.Draw(Game1.staminaRect, srvRect, cloudOn ? DreamUiTheme.GreenAction : DreamUiTheme.InkSecondary);
-            DreamPixelIcons.Draw(b, DreamIconKind.Cloud, new Rectangle(srvRect.X + 5, srvRect.Y + 4, 14, 14), Color.White);
-            b.DrawString(Game1.smallFont, srvLabel, new Vector2(srvRect.X + 23, srvRect.Y + 2), Color.White, 0f, Vector2.Zero, 0.72f, SpriteEffects.None, 0f);
+            DreamPixelIcons.Draw(b, DreamIconKind.Cloud, new Rectangle(srvRect.X + 6, srvRect.Y + 6, 14, 14), Color.White);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, srvLabel, new Vector2(srvRect.X + 24, srvRect.Y + (srvRect.Height - srvSz.Y) / 2f), Color.White, darkShadowForLightText: true);
 
             DrawLivePreviewCard(b);
 
@@ -2404,16 +2927,16 @@ namespace ValleyDreams.UI
                 _myDreamCode = boundCode;
 
             DreamCardThemePalette myPal = DreamCardRenderer.GetPalette(_myThemeId);
-            DreamCardRenderer.DrawCodePlaque(b, _myCodePlaqueBounds, _myDreamCode, myPal, 0.90f);
+            DreamCardRenderer.DrawCodePlaque(b, _myCodePlaqueBounds, _myDreamCode, myPal, 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _copyMyCodeBtnBounds, _helper.Translation.Get("album.designer.copy_short"),
-                Game1.smallFont, ButtonStyle.Cloud, _copyMyCodeBtnBounds.Contains(mx, my), icon: DreamIconKind.Album, textScale: 0.78f);
+                Game1.smallFont, ButtonStyle.Cloud, _copyMyCodeBtnBounds.Contains(mx, my), icon: DreamIconKind.Album, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _newCodeBtnBounds, _helper.Translation.Get("album.designer.new_short"),
                 Game1.smallFont, ButtonStyle.Accent, !hasBoundFarm && _newCodeBtnBounds.Contains(mx, my),
-                isDisabled: hasBoundFarm, icon: DreamIconKind.Dice, textScale: 0.78f);
+                isDisabled: hasBoundFarm, icon: DreamIconKind.Dice, textScale: 1f);
 
             // Giant Hero Submit / Update Button
             bool isOnFarm = Game1.currentLocation is Farm;
@@ -2444,48 +2967,87 @@ namespace ValleyDreams.UI
 
             DreamUiTheme.DrawStyledButton(
                 b, _primarySubmitBtnBounds, primaryLabel, Game1.smallFont, primaryStyle,
-                !submitting && _primarySubmitBtnBounds.Contains(mx, my), isDisabled: submitting, icon: primaryIcon, textScale: 0.88f);
+                !submitting && _primarySubmitBtnBounds.Contains(mx, my), isDisabled: submitting, icon: primaryIcon, textScale: 1f);
 
-            // Discrete 1-farm-per-save info / live status line below primary button
-            string statusLine = !string.IsNullOrWhiteSpace(_submissionClient.LastStatusMessage)
-                ? _submissionClient.LastStatusMessage
-                : (hasBoundFarm
-                    ? _helper.Translation.Get("album.designer.one_per_save_hint").ToString()
-                    : (isOnFarm
-                        ? _helper.Translation.Get("album.designer.one_per_save_hint").ToString()
-                        : _helper.Translation.Get("album.designer.warp_hint").ToString()));
-            Color stColor = !string.IsNullOrWhiteSpace(_submissionClient.LastStatusMessage) && _submissionClient.LastStatusSuccess
-                ? DreamUiTheme.GreenAction
-                : DreamUiTheme.InkSecondary;
-            DreamUiTheme.DrawEllipsisText(
-                b, Game1.smallFont, statusLine,
-                new Vector2(_liveCardBounds.X, _primarySubmitBtnBounds.Bottom + 9),
-                _liveCardBounds.Width, stColor, scale: 0.76f);
+            // Live My Stats panel OR discrete status line below primary submit button
+            int infoBoxY = _primarySubmitBtnBounds.Bottom + 6;
+            int infoBoxH = Math.Max(30, _manageMyFarmsBtnBounds.Y - infoBoxY - 6);
+            if (_isLoadingMyStats)
+            {
+                DreamUiTheme.DrawEllipsisText(
+                    b, Game1.smallFont, _helper.Translation.Get("community.stats.loading"),
+                    new Vector2(_liveCardBounds.X, infoBoxY + 4), _liveCardBounds.Width, DreamUiTheme.TealAction, scale: 1f);
+            }
+            else if (_myLiveStatsMeta != null)
+            {
+                var statsBox = new Rectangle(_liveCardBounds.X, infoBoxY, _liveCardBounds.Width, infoBoxH);
+                DreamUiTheme.DrawPanelBox(b, statsBox, DreamUiTheme.CardCream, DreamUiTheme.GoldAccent, borderThickness: 2, withShadow: false);
+                string summary = _helper.Translation.Get("community.stats.summary", new
+                {
+                    visits = _myLiveStatsMeta.VisitsCount,
+                    hearts = _myLiveStatsMeta.HeartsCount,
+                    votes = _myLiveStatsMeta.WeeklyVotes,
+                    kudos = _myLiveStatsMeta.TotalKudos
+                });
+                string rankPart = _myLiveStatsMeta.WeeklyRank > 0
+                    ? _helper.Translation.Get("community.stats.rank", new { rank = _myLiveStatsMeta.WeeklyRank }).ToString()
+                    : _helper.Translation.Get("community.stats.unranked").ToString();
+                if (_myLiveStatsMeta.WeeklyWins > 0)
+                    rankPart += " · " + _helper.Translation.Get("community.stats.wins", new { wins = _myLiveStatsMeta.WeeklyWins });
 
-            // Bottom utility row: My Farms (N) + Open Exports
+                DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, summary, new Vector2(statsBox.X + 8, statsBox.Y + 4), statsBox.Width - 16, DreamUiTheme.InkPrimary, scale: 1f);
+                if (statsBox.Height >= 50)
+                    DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, rankPart, new Vector2(statsBox.X + 8, statsBox.Y + 28), statsBox.Width - 16, DreamUiTheme.AmberGold, scale: 1f);
+            }
+            else
+            {
+                string statusLine = !string.IsNullOrWhiteSpace(_myLiveStatsError)
+                    ? _myLiveStatsError!
+                    : (!string.IsNullOrWhiteSpace(_submissionClient.LastStatusMessage)
+                        ? _submissionClient.LastStatusMessage
+                        : (hasBoundFarm
+                            ? _helper.Translation.Get("album.designer.one_per_save_hint").ToString()
+                            : (isOnFarm
+                                ? _helper.Translation.Get("album.designer.one_per_save_hint").ToString()
+                                : _helper.Translation.Get("album.designer.warp_hint").ToString())));
+                Color stColor = !string.IsNullOrWhiteSpace(_submissionClient.LastStatusMessage) && _submissionClient.LastStatusSuccess && string.IsNullOrWhiteSpace(_myLiveStatsError)
+                    ? DreamUiTheme.GreenAction
+                    : DreamUiTheme.InkSecondary;
+                DreamUiTheme.DrawEllipsisText(
+                    b, Game1.smallFont, statusLine,
+                    new Vector2(_liveCardBounds.X, infoBoxY + 4),
+                    _liveCardBounds.Width, stColor, scale: 1f);
+            }
+
+            // Bottom utility row: My Farms (N) + My Stats (opt-in) + Open Exports
             string myFarmsText = _helper.Translation.Get("album.designer.my_farms_short", new { count = _catalog.CountMyOwnedFarms() });
             DreamUiTheme.DrawStyledButton(
                 b, _manageMyFarmsBtnBounds, myFarmsText, Game1.smallFont, ButtonStyle.Secondary,
-                _manageMyFarmsBtnBounds.Contains(mx, my), icon: DreamIconKind.Trash, textScale: 0.80f);
+                _manageMyFarmsBtnBounds.Contains(mx, my), icon: DreamIconKind.Trash, textScale: 1f);
+
+            DreamUiTheme.DrawStyledButton(
+                b, _myStatsBtnBounds, _helper.Translation.Get("community.stats.button"),
+                Game1.smallFont, ButtonStyle.Primary, !_isLoadingMyStats && _myStatsBtnBounds.Contains(mx, my),
+                isDisabled: _isLoadingMyStats, icon: DreamIconKind.Trophy, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _openExportsBtnBounds, _helper.Translation.Get("album.export.open_folder"),
-                Game1.smallFont, ButtonStyle.Neutral, _openExportsBtnBounds.Contains(mx, my), icon: DreamIconKind.Album, textScale: 0.80f);
+                Game1.smallFont, ButtonStyle.Neutral, _openExportsBtnBounds.Contains(mx, my), icon: DreamIconKind.Album, textScale: 1f);
         }
 
         private void DrawDesignerCardSubTab(SpriteBatch b, int mx, int my)
         {
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.export.author_label"), new Vector2(_authorBox.X, _authorBox.Y - 22), _authorBox.Width, DreamUiTheme.InkPrimary, scale: 0.80f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.export.author_label"), new Vector2(_authorBox.X, _authorBox.Y - 26), _authorBox.Width, DreamUiTheme.InkPrimary, scale: 1f);
             _authorBox.Draw(b, drawShadow: false);
 
             int msgLen = _welcomeBox.Text?.Length ?? 0;
             string msgLabel = _helper.Translation.Get("album.export.message_label", new { count = msgLen, max = DreamCardProfile.MaxWelcomeLength });
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, msgLabel, new Vector2(_welcomeBox.X, _welcomeBox.Y - 22), _welcomeBox.Width, DreamUiTheme.InkPrimary, scale: 0.80f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, msgLabel, new Vector2(_welcomeBox.X, _welcomeBox.Y - 26), _welcomeBox.Width, DreamUiTheme.InkPrimary, scale: 1f);
             _welcomeBox.Draw(b, drawShadow: false);
 
             if (_themeSwatches.Count > 0)
             {
-                DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.designer.step2"), new Vector2(_themeSwatches[0].Bounds.X, _themeSwatches[0].Bounds.Y - 24), _authorBox.Width, DreamUiTheme.TealAction, scale: 0.82f);
+                DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.designer.step2"), new Vector2(_themeSwatches[0].Bounds.X, _themeSwatches[0].Bounds.Y - 26), _authorBox.Width, DreamUiTheme.TealAction, scale: 1f);
             }
 
             foreach (var (themeId, rect) in _themeSwatches)
@@ -2503,7 +3065,7 @@ namespace ValleyDreams.UI
 
             if (_stampButtons.Count > 0)
             {
-                DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.designer.step3"), new Vector2(_stampButtons[0].Bounds.X, _stampButtons[0].Bounds.Y - 24), _authorBox.Width, DreamUiTheme.TealAction, scale: 0.82f);
+                DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.designer.step3"), new Vector2(_stampButtons[0].Bounds.X, _stampButtons[0].Bounds.Y - 26), _authorBox.Width, DreamUiTheme.TealAction, scale: 1f);
             }
 
             foreach (var (stampId, rect) in _stampButtons)
@@ -2528,17 +3090,17 @@ namespace ValleyDreams.UI
                 bool active = _myTags.Contains(tagId);
                 DreamUiTheme.DrawStyledButton(
                     b, rect, "#" + LocalizeTag(tagId), Game1.smallFont, ButtonStyle.Chip,
-                    rect.Contains(mx, my), isSelected: active, textScale: 0.78f);
+                    rect.Contains(mx, my), isSelected: active, textScale: 1f);
             }
         }
 
         private void DrawDesignerHostSubTab(SpriteBatch b, int mx, int my)
         {
             // Music selector
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.designer.music_label"), new Vector2(_musicPrevBtnBounds.X, _musicPrevBtnBounds.Y - 24), _tourLineBox.Width, DreamUiTheme.TealAction, scale: 0.84f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _helper.Translation.Get("album.designer.music_label"), new Vector2(_musicPrevBtnBounds.X, _musicPrevBtnBounds.Y - 26), _tourLineBox.Width, DreamUiTheme.TealAction, scale: 1f);
 
-            DreamUiTheme.DrawStyledButton(b, _musicPrevBtnBounds, "<", Game1.smallFont, ButtonStyle.Neutral, _musicPrevBtnBounds.Contains(mx, my), textScale: 0.90f);
-            DreamUiTheme.DrawStyledButton(b, _musicNextBtnBounds, ">", Game1.smallFont, ButtonStyle.Neutral, _musicNextBtnBounds.Contains(mx, my), textScale: 0.90f);
+            DreamUiTheme.DrawStyledButton(b, _musicPrevBtnBounds, string.Empty, Game1.smallFont, ButtonStyle.Neutral, _musicPrevBtnBounds.Contains(mx, my), icon: DreamIconKind.ArrowLeft, textScale: 1f);
+            DreamUiTheme.DrawStyledButton(b, _musicNextBtnBounds, string.Empty, Game1.smallFont, ButtonStyle.Neutral, _musicNextBtnBounds.Contains(mx, my), icon: DreamIconKind.ArrowRight, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
                 b, _musicTestBtnBounds,
@@ -2546,22 +3108,22 @@ namespace ValleyDreams.UI
                 Game1.smallFont, _previewedMusic ? ButtonStyle.Danger : ButtonStyle.Primary,
                 _musicTestBtnBounds.Contains(mx, my),
                 icon: _previewedMusic ? DreamIconKind.Stop : DreamIconKind.Play,
-                textScale: 0.80f);
+                textScale: 1f);
 
             DreamUiTheme.DrawPanelBox(b, _musicLabelBounds, DreamUiTheme.CardCream, DreamUiTheme.WoodBorderSoft, borderThickness: 2, withShadow: false);
             DreamPixelIcons.Draw(b, DreamIconKind.Music, new Rectangle(_musicLabelBounds.X + 8, _musicLabelBounds.Y + 11, 16, 16), DreamUiTheme.TealAction);
             DreamUiTheme.DrawEllipsisText(
                 b, Game1.smallFont, DreamMusicCatalog.GetDisplayName(_helper, CurrentMusicTrackId),
-                new Vector2(_musicLabelBounds.X + 30, _musicLabelBounds.Y + 8),
-                _musicLabelBounds.Width - 38, DreamUiTheme.InkPrimary, scale: 0.84f);
+                new Vector2(_musicLabelBounds.X + 30, _musicLabelBounds.Y + 6),
+                _musicLabelBounds.Width - 38, DreamUiTheme.InkPrimary, scale: 1f);
 
             // Host Personality 2x3 Archetype Grid
             if (_archetypeButtons.Count > 0)
             {
                 DreamUiTheme.DrawEllipsisText(
                     b, Game1.smallFont, _helper.Translation.Get("album.designer.host_personality_label"),
-                    new Vector2(_archetypeButtons[0].Bounds.X, _archetypeButtons[0].Bounds.Y - 24),
-                    _tourLineBox.Width, DreamUiTheme.TealAction, scale: 0.84f);
+                    new Vector2(_archetypeButtons[0].Bounds.X, _archetypeButtons[0].Bounds.Y - 26),
+                    _tourLineBox.Width, DreamUiTheme.TealAction, scale: 1f);
             }
 
             foreach (var (archIdx, archId, rect) in _archetypeButtons)
@@ -2569,7 +3131,7 @@ namespace ValleyDreams.UI
                 bool selected = archIdx == _myArchetypeIdx;
                 DreamUiTheme.DrawStyledButton(
                     b, rect, _helper.Translation.Get($"host.archetype.{archId}"),
-                    Game1.smallFont, ButtonStyle.Chip, rect.Contains(mx, my), isSelected: selected, textScale: 0.78f);
+                    Game1.smallFont, ButtonStyle.Chip, rect.Contains(mx, my), isSelected: selected, textScale: 1f);
             }
 
             // Personality description card
@@ -2578,21 +3140,21 @@ namespace ValleyDreams.UI
             DreamUiTheme.DrawWrappedText(
                 b, Game1.smallFont, _helper.Translation.Get(descKey),
                 new Rectangle(_archetypeDescBounds.X + 12, _archetypeDescBounds.Y + 8, _archetypeDescBounds.Width - 24, _archetypeDescBounds.Height - 14),
-                DreamUiTheme.InkSecondary, maxLines: 3, scale: 0.80f);
+                DreamUiTheme.InkSecondary, maxLines: 3, scale: 1f);
 
             // Optional Host Tour Line input
             DreamUiTheme.DrawEllipsisText(
                 b, Game1.smallFont, _helper.Translation.Get("album.designer.tour_line_placeholder"),
-                new Vector2(_tourLineBox.X, _tourLineBox.Y - 24),
-                _tourLineBox.Width, DreamUiTheme.InkPrimary, scale: 0.80f);
+                new Vector2(_tourLineBox.X, _tourLineBox.Y - 26),
+                _tourLineBox.Width, DreamUiTheme.InkPrimary, scale: 1f);
 
             _tourLineBox.Draw(b, drawShadow: false);
             if (string.IsNullOrEmpty(_tourLineBox.Text) && !_tourLineBox.Selected)
             {
                 DreamUiTheme.DrawEllipsisText(
                     b, Game1.smallFont, _helper.Translation.Get("album.designer.tour_line_placeholder"),
-                    new Vector2(_tourLineBox.X + 12, _tourLineBox.Y + 12),
-                    _tourLineBox.Width - 24, DreamUiTheme.InkSecondary, scale: 0.78f);
+                    new Vector2(_tourLineBox.X + 12, _tourLineBox.Y + 10),
+                    _tourLineBox.Width - 24, DreamUiTheme.InkSecondary, scale: 1f);
             }
         }
 
@@ -2602,8 +3164,8 @@ namespace ValleyDreams.UI
             DreamCardRenderer.DrawCardFrame(b, _liveCardBounds, pal, _myStampId, stampSize: 32);
 
             int pad = 14;
-            int photoW = Math.Clamp((int)(_liveCardBounds.Width * 0.44f), 130, 210);
-            int photoH = Math.Clamp(_liveCardBounds.Height - 96, 100, 152);
+            int photoW = Math.Clamp((int)(_liveCardBounds.Width * 0.42f), 124, 200);
+            int photoH = Math.Clamp(_liveCardBounds.Height - 102, 96, 148);
             var photoRect = new Rectangle(_liveCardBounds.X + pad, _liveCardBounds.Y + pad, photoW, photoH);
 
             Texture2D? latestOwn = _catalog.GetLatestOwnExportPreviewTexture();
@@ -2612,18 +3174,19 @@ namespace ValleyDreams.UI
             int tx = photoRect.Right + 14;
             int tw = _liveCardBounds.Right - pad - tx;
             int topW = Math.Max(70, tw - 48);
-            int cy = _liveCardBounds.Y + 12;
+            int cy = _liveCardBounds.Y + 10;
 
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _liveStats.FarmName, new Vector2(tx, cy), topW, pal.TitleColor, scale: 0.94f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, _liveStats.FarmName, new Vector2(tx, cy), topW, pal.TitleColor, scale: 1f);
             cy += 26;
 
             string liveAuthor = string.IsNullOrWhiteSpace(_authorBox.Text) ? (Game1.player?.Name ?? "Farmer") : _authorBox.Text.Trim();
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, $"@{liveAuthor}", new Vector2(tx, cy), topW, pal.AccentTextColor, scale: 0.84f);
-            cy += 24;
+            string liveAuthorDisplay = _helper.Translation.Get("album.card.author", new { author = liveAuthor });
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, liveAuthorDisplay, new Vector2(tx, cy), topW, pal.AccentTextColor, scale: 1f);
+            cy += 26;
 
             string seasonFarm = $"{LocalizeSeason(_liveStats.Season)} · {LocalizeFarmType(_liveStats.FarmTypeId)}";
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, seasonFarm, new Vector2(tx, cy), tw, pal.BodyColor, scale: 0.78f);
-            cy += 24;
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, seasonFarm, new Vector2(tx, cy), tw, pal.BodyColor, scale: 1f);
+            cy += 26;
 
             string statsShort = _helper.Translation.Get("album.export.preview_stats", new
             {
@@ -2632,45 +3195,42 @@ namespace ValleyDreams.UI
                 trees = _liveStats.TreesCount,
                 furniture = _liveStats.FurnitureCount
             });
-            DreamUiTheme.DrawWrappedText(b, Game1.smallFont, statsShort, new Rectangle(tx, cy, tw, Math.Max(40, photoRect.Bottom - cy)), pal.BodyColor, maxLines: 3, scale: 0.74f);
+            DreamUiTheme.DrawWrappedText(b, Game1.smallFont, statsShort, new Rectangle(tx, cy, tw, Math.Max(42, photoRect.Bottom - cy)), pal.BodyColor, maxLines: 2, scale: 1f);
 
-            int bottomY = photoRect.Bottom + 10;
+            int bottomY = photoRect.Bottom + 8;
             int fullW = _liveCardBounds.Width - pad * 2;
             string liveMsg = string.IsNullOrWhiteSpace(_welcomeBox.Text)
                 ? _helper.Translation.Get("hostsign.default_message").ToString()
                 : _welcomeBox.Text.Trim();
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, $"\"{liveMsg}\"", new Vector2(_liveCardBounds.X + pad, bottomY), fullW, pal.BodyColor, scale: 0.80f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, $"\"{liveMsg}\"", new Vector2(_liveCardBounds.X + pad, bottomY), fullW, pal.BodyColor, scale: 1f);
 
-            int tagRowY = _liveCardBounds.Bottom - 36;
-            int plaqueW = 152;
-            DreamCardRenderer.DrawTagChips(b, _liveCardBounds.X + pad, tagRowY + 2, fullW - plaqueW - 8, _myTags, pal, LocalizeTag, 0.72f);
-            DreamCardRenderer.DrawCodePlaque(b, new Rectangle(_liveCardBounds.Right - pad - plaqueW, tagRowY, plaqueW, 24), _myDreamCode, pal, 0.80f);
+            int tagRowY = _liveCardBounds.Bottom - 38;
+            int plaqueW = 188;
+            DreamCardRenderer.DrawTagChips(b, _liveCardBounds.X + pad, tagRowY, Math.Max(40, fullW - plaqueW - 8), _myTags, pal, LocalizeTag, 1f);
+            DreamCardRenderer.DrawCodePlaque(b, new Rectangle(_liveCardBounds.Right - pad - plaqueW, tagRowY, plaqueW, 28), _myDreamCode, pal, 1f);
         }
 
         private void DrawPagination(SpriteBatch b, int mx, int my)
         {
             DreamUiTheme.DrawStyledButton(
-                b, _prevPageBounds, "< " + _helper.Translation.Get("album.prev"),
+                b, _prevPageBounds, _helper.Translation.Get("album.prev"),
                 Game1.smallFont, ButtonStyle.Neutral, _currentPage > 0 && _prevPageBounds.Contains(mx, my),
-                isDisabled: _currentPage <= 0, textScale: 0.80f);
+                isDisabled: _currentPage <= 0, icon: DreamIconKind.ArrowLeft, textScale: 1f);
 
             DreamUiTheme.DrawStyledButton(
-                b, _nextPageBounds, _helper.Translation.Get("album.next") + " >",
+                b, _nextPageBounds, _helper.Translation.Get("album.next"),
                 Game1.smallFont, ButtonStyle.Neutral, _currentPage < TotalPages - 1 && _nextPageBounds.Contains(mx, my),
-                isDisabled: _currentPage >= TotalPages - 1, textScale: 0.80f);
+                isDisabled: _currentPage >= TotalPages - 1, icon: DreamIconKind.ArrowRight, textScale: 1f, iconOnRight: true);
 
             string pageText = _helper.Translation.Get("album.page_full", new { current = _currentPage + 1, total = TotalPages, count = _filteredEntries.Count });
-            Vector2 psz = Game1.smallFont.MeasureString(pageText) * 0.86f;
-            b.DrawString(
+            Vector2 psz = Game1.smallFont.MeasureString(pageText);
+            int midX = (_prevPageBounds.Right + _nextPageBounds.Left) / 2;
+            DreamUiTheme.DrawCrispText(
+                b,
                 Game1.smallFont,
                 pageText,
-                new Vector2(xPositionOnScreen + (width - psz.X) / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f),
-                DreamUiTheme.InkPrimary,
-                0f,
-                Vector2.Zero,
-                0.86f,
-                SpriteEffects.None,
-                0f);
+                new Vector2(midX - psz.X / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f),
+                DreamUiTheme.InkPrimary);
         }
 
         private void DrawCloudBannerIfActive(SpriteBatch b)
@@ -2698,26 +3258,31 @@ namespace ValleyDreams.UI
             if (string.IsNullOrWhiteSpace(activeBanner))
                 return;
 
-            int pillW = Math.Min(width - 96, (int)(Game1.smallFont.MeasureString(activeBanner).X * 0.82f) + 44);
-            var pillRect = new Rectangle(xPositionOnScreen + (width - pillW) / 2, _prevPageBounds.Y - 36, pillW, 30);
+            int pillW = Math.Min(width - 96, (int)Math.Ceiling(Game1.smallFont.MeasureString(activeBanner).X) + 48);
+            var pillRect = new Rectangle(xPositionOnScreen + (width - pillW) / 2, _prevPageBounds.Y - 40, pillW, 34);
             Color pillBg = bannerIsErr ? DreamUiTheme.RedAlert : DreamUiTheme.CloudBlue;
             DreamUiTheme.DrawPanelBox(b, pillRect, pillBg, Color.Lerp(pillBg, Color.Black, 0.35f), borderThickness: 2, withShadow: true);
-            DreamPixelIcons.Draw(b, DreamIconKind.Cloud, new Rectangle(pillRect.X + 8, pillRect.Y + 7, 16, 16), Color.White);
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, activeBanner, new Vector2(pillRect.X + 30, pillRect.Y + 5), pillRect.Width - 38, Color.White, scale: 0.82f);
+            DreamPixelIcons.Draw(b, DreamIconKind.Cloud, new Rectangle(pillRect.X + 8, pillRect.Y + 9, 16, 16), Color.White);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, activeBanner, new Vector2(pillRect.X + 30, pillRect.Y + 4), pillRect.Width - 38, Color.White, scale: 1f);
         }
 
         private static void DrawThemedStatChip(SpriteBatch b, Rectangle bounds, string text, DreamCardThemePalette pal)
         {
             b.Draw(Game1.staminaRect, new Rectangle(bounds.X - 1, bounds.Y - 1, bounds.Width + 2, bounds.Height + 2), pal.InnerBorder);
             b.Draw(Game1.staminaRect, bounds, pal.TagBg);
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, text, new Vector2(bounds.X + 8, bounds.Y + 5), bounds.Width - 16, pal.TagText, scale: 0.78f);
+            Vector2 sz = Game1.smallFont.MeasureString(text);
+            int ty = (int)Math.Round(bounds.Y + (bounds.Height - sz.Y) / 2f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, text, new Vector2(bounds.X + 8, ty), bounds.Width - 16, pal.TagText, scale: 1f);
         }
 
         private static void DrawBadge(SpriteBatch b, Rectangle bounds, string text, Color bg, Color fg, float scale)
         {
+            float effectiveScale = Math.Max(1f, scale);
             b.Draw(Game1.staminaRect, bounds, bg * 0.94f);
-            Vector2 sz = Game1.smallFont.MeasureString(text) * scale;
-            b.DrawString(Game1.smallFont, text, new Vector2(bounds.X + (bounds.Width - sz.X) / 2f, bounds.Y + (bounds.Height - sz.Y) / 2f), fg, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            Vector2 sz = Game1.smallFont.MeasureString(text) * effectiveScale;
+            int tx = (int)Math.Round(bounds.X + (bounds.Width - sz.X) / 2f);
+            int ty = (int)Math.Round(bounds.Y + (bounds.Height - sz.Y) / 2f);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, text, new Vector2(tx, ty), fg, darkShadowForLightText: fg.R > 200 && fg.G > 200 && fg.B > 200);
         }
 
         private string LocalizeTag(string tagId) => _helper.Translation.Get($"card.tag.{tagId}");

@@ -20,10 +20,10 @@ namespace ValleyDreams.UI
 
     public static class DreamUiTheme
     {
-        // Warm native Stardew Valley parchment & wood palette
+        // Warm native Stardew Valley parchment & wood palette (high contrast)
         public static readonly Color ParchmentMain = new(0xF8, 0xEB, 0xD2);
         public static readonly Color ParchmentSecondary = new(0xEE, 0xDB, 0xB5);
-        public static readonly Color CardCream = new(0xFF, 0xF7, 0xE6);
+        public static readonly Color CardCream = new(0xFF, 0xF8, 0xEA);
         public static readonly Color WoodBorder = new(0x5C, 0x34, 0x19);
         public static readonly Color WoodBorderSoft = new(0x8C, 0x5B, 0x35);
         public static readonly Color GoldAccent = new(0xE8, 0xB3, 0x43);
@@ -32,8 +32,47 @@ namespace ValleyDreams.UI
         public static readonly Color CloudBlue = new(0x2E, 0x82, 0xBF);
         public static readonly Color PurpleAccent = new(0x7E, 0x52, 0xA8);
         public static readonly Color RedAlert = new(0xC4, 0x3D, 0x3D);
-        public static readonly Color InkPrimary = new(0x3A, 0x23, 0x14);
-        public static readonly Color InkSecondary = new(0x70, 0x52, 0x3B);
+        public static readonly Color RoseHeart = new(0xD4, 0x42, 0x62);
+        public static readonly Color AmberGold = new(0xC8, 0x84, 0x1E);
+        public static readonly Color InkPrimary = new(0x2A, 0x16, 0x0B);
+        public static readonly Color InkSecondary = new(0x5A, 0x3C, 0x26);
+
+        public static int MeasureButtonWidth(SpriteFont font, string label, bool hasIcon, int height = 38, int horizontalPad = 24)
+        {
+            int iconSize = height >= 34 ? 16 : 14;
+            int textW = string.IsNullOrEmpty(label) ? 0 : (int)Math.Ceiling(font.MeasureString(label).X);
+            int iconGap = hasIcon && textW > 0 ? 6 : 0;
+            int iconW = hasIcon ? iconSize + iconGap : 0;
+            return textW + iconW + horizontalPad;
+        }
+
+        public static void DrawCrispText(
+            SpriteBatch b,
+            SpriteFont font,
+            string? text,
+            Vector2 pos,
+            Color color,
+            bool darkShadowForLightText = false)
+        {
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            var snapped = new Vector2((int)Math.Round(pos.X), (int)Math.Round(pos.Y));
+            if (darkShadowForLightText || (color.R > 200 && color.G > 200 && color.B > 200))
+            {
+                b.DrawString(font, text, snapped + new Vector2(1f, 1f), Color.Black * (0.40f * (color.A / 255f)), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+                b.DrawString(font, text, snapped, color, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            }
+            else if (ReferenceEquals(font, Game1.dialogueFont) && color.A >= 250)
+            {
+                Utility.drawTextWithShadow(b, text, font, snapped, color);
+            }
+            else
+            {
+                // Crisp 1:1 native pixel draw on light parchment backgrounds (zero blurry double-shadow)
+                b.DrawString(font, text, snapped, color, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            }
+        }
 
         public static void DrawPanelBox(
             SpriteBatch b,
@@ -88,11 +127,14 @@ namespace ValleyDreams.UI
             bool isSelected = false,
             bool isDisabled = false,
             DreamIconKind? icon = null,
-            float textScale = 0.84f)
+            float textScale = 1f,
+            bool iconOnRight = false,
+            Color? iconTintOverride = null)
         {
             if (rect.Width <= 4 || rect.Height <= 4)
                 return;
 
+            float effectiveScale = Math.Max(1f, textScale);
             (Color bg, Color fg, Color border) = ResolveButtonColors(style, isSelected, isDisabled);
 
             if (!isDisabled && isHovered)
@@ -139,18 +181,16 @@ namespace ValleyDreams.UI
             int iconGap = icon.HasValue && !string.IsNullOrWhiteSpace(label) ? 6 : 0;
             int iconW = icon.HasValue ? iconSize + iconGap : 0;
 
-            float availTextW = Math.Max(8f, (rect.Width - 12 - iconW) / Math.Max(0.4f, textScale));
+            float availTextW = Math.Max(8f, (rect.Width - 12 - iconW) / effectiveScale);
             string fitted = TrimEllipsis(font, label, availTextW);
-            Vector2 textSz = string.IsNullOrEmpty(fitted) ? Vector2.Zero : font.MeasureString(fitted) * textScale;
+            Vector2 textSz = string.IsNullOrEmpty(fitted) ? Vector2.Zero : font.MeasureString(fitted) * effectiveScale;
 
-            int totalW = (int)textSz.X + (icon.HasValue ? iconSize + (textSz.X > 0 ? iconGap : 0) : 0);
+            int totalW = (int)Math.Ceiling(textSz.X) + (icon.HasValue ? iconSize + (textSz.X > 0 ? iconGap : 0) : 0);
             int startX = rect.X + Math.Max(4, (rect.Width - totalW) / 2);
 
-            if (icon.HasValue)
+            if (icon.HasValue && !iconOnRight)
             {
-                Color iconTint = style == ButtonStyle.Chip && !isSelected && icon == DreamIconKind.StarFilled
-                    ? new Color(212, 148, 28)
-                    : fg;
+                Color iconTint = ResolveIconTint(style, isSelected, isDisabled, icon.Value, fg, iconTintOverride);
                 DreamPixelIcons.Draw(
                     b,
                     icon.Value,
@@ -161,17 +201,48 @@ namespace ValleyDreams.UI
 
             if (!string.IsNullOrEmpty(fitted))
             {
-                b.DrawString(
-                    font,
-                    fitted,
-                    new Vector2(startX, rect.Y + (rect.Height - textSz.Y) / 2f),
-                    fg,
-                    0f,
-                    Vector2.Zero,
-                    textScale,
-                    SpriteEffects.None,
-                    0f);
+                int textY = (int)Math.Round(rect.Y + (rect.Height - textSz.Y) / 2f);
+                bool lightFg = fg.R > 200 && fg.G > 200 && fg.B > 200;
+                DrawCrispText(b, font, fitted, new Vector2(startX, textY), fg, darkShadowForLightText: lightFg);
+                startX += (int)Math.Ceiling(textSz.X) + iconGap;
             }
+
+            if (icon.HasValue && iconOnRight)
+            {
+                Color iconTint = ResolveIconTint(style, isSelected, isDisabled, icon.Value, fg, iconTintOverride);
+                DreamPixelIcons.Draw(
+                    b,
+                    icon.Value,
+                    new Rectangle(startX, rect.Y + (rect.Height - iconSize) / 2, iconSize, iconSize),
+                    iconTint);
+            }
+        }
+
+        private static Color ResolveIconTint(
+            ButtonStyle style,
+            bool isSelected,
+            bool isDisabled,
+            DreamIconKind icon,
+            Color fg,
+            Color? overrideTint)
+        {
+            if (isDisabled)
+                return fg;
+            if (overrideTint.HasValue)
+                return overrideTint.Value;
+            if (style == ButtonStyle.Chip && !isSelected)
+            {
+                return icon switch
+                {
+                    DreamIconKind.StarFilled => new Color(212, 148, 28),
+                    DreamIconKind.Flame => new Color(212, 92, 36),
+                    DreamIconKind.Trophy => AmberGold,
+                    DreamIconKind.Crown => new Color(206, 142, 22),
+                    DreamIconKind.HeartFilled => RoseHeart,
+                    _ => fg
+                };
+            }
+            return fg;
         }
 
         public static void DrawEllipsisText(
@@ -186,8 +257,9 @@ namespace ValleyDreams.UI
             if (string.IsNullOrWhiteSpace(text))
                 return;
 
-            string fitted = TrimEllipsis(font, text, maxWidth / Math.Max(0.3f, scale));
-            b.DrawString(font, fitted, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            float effectiveScale = Math.Max(1f, scale);
+            string fitted = TrimEllipsis(font, text, maxWidth / effectiveScale);
+            DrawCrispText(b, font, fitted, pos, color);
         }
 
         public static float DrawWrappedText(
@@ -197,16 +269,17 @@ namespace ValleyDreams.UI
             Rectangle bounds,
             Color color,
             int maxLines = 4,
-            float scale = 0.84f)
+            float scale = 1f)
         {
             if (string.IsNullOrWhiteSpace(text) || bounds.Width <= 16 || bounds.Height <= 8)
                 return 0f;
 
-            int wrapWidth = Math.Max(40, (int)(bounds.Width / Math.Max(0.3f, scale)));
+            float effectiveScale = Math.Max(1f, scale);
+            int wrapWidth = Math.Max(40, (int)(bounds.Width / effectiveScale));
             string parsed = Game1.parseText(text, font, wrapWidth);
             string[] lines = parsed.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
 
-            float lineHeight = font.LineSpacing * scale;
+            float lineHeight = font.LineSpacing * effectiveScale;
             int allowedByHeight = Math.Max(1, (int)(bounds.Height / Math.Max(1f, lineHeight)));
             int limit = Math.Max(1, Math.Min(maxLines, allowedByHeight));
 
@@ -222,7 +295,7 @@ namespace ValleyDreams.UI
                 else
                     line = TrimEllipsis(font, line, wrapWidth);
 
-                b.DrawString(font, line, new Vector2(bounds.X, y), color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                DrawCrispText(b, font, line, new Vector2(bounds.X, y), color);
                 y += lineHeight;
             }
 
@@ -234,24 +307,22 @@ namespace ValleyDreams.UI
             if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(subtitle))
                 return;
 
-            const float titleScale = 0.86f;
-            const float subScale = 0.78f;
-            const int maxInnerW = 340;
+            const int maxInnerW = 380;
             const int padX = 14;
             const int padY = 10;
 
             string wrappedTitle = string.IsNullOrWhiteSpace(title)
                 ? string.Empty
-                : Game1.parseText(title, Game1.smallFont, (int)(maxInnerW / titleScale));
+                : Game1.parseText(title, Game1.smallFont, maxInnerW);
             string wrappedSub = string.IsNullOrWhiteSpace(subtitle)
                 ? string.Empty
-                : Game1.parseText(subtitle, Game1.smallFont, (int)(maxInnerW / subScale));
+                : Game1.parseText(subtitle, Game1.smallFont, maxInnerW);
 
-            Vector2 tSize = string.IsNullOrEmpty(wrappedTitle) ? Vector2.Zero : Game1.smallFont.MeasureString(wrappedTitle) * titleScale;
-            Vector2 sSize = string.IsNullOrEmpty(wrappedSub) ? Vector2.Zero : Game1.smallFont.MeasureString(wrappedSub) * subScale;
+            Vector2 tSize = string.IsNullOrEmpty(wrappedTitle) ? Vector2.Zero : Game1.smallFont.MeasureString(wrappedTitle);
+            Vector2 sSize = string.IsNullOrEmpty(wrappedSub) ? Vector2.Zero : Game1.smallFont.MeasureString(wrappedSub);
 
-            int gap = (!string.IsNullOrEmpty(wrappedTitle) && !string.IsNullOrEmpty(wrappedSub)) ? 5 : 0;
-            int w = Math.Max(110, (int)Math.Ceiling(Math.Max(tSize.X, sSize.X)) + padX * 2);
+            int gap = (!string.IsNullOrEmpty(wrappedTitle) && !string.IsNullOrEmpty(wrappedSub)) ? 6 : 0;
+            int w = Math.Max(120, (int)Math.Ceiling(Math.Max(tSize.X, sSize.X)) + padX * 2);
             int h = (int)Math.Ceiling(tSize.Y + gap + sSize.Y) + padY * 2;
 
             int mx = Game1.getMouseX(ui_scale: true);
@@ -271,16 +342,16 @@ namespace ValleyDreams.UI
 
             DrawPanelBox(b, new Rectangle(x, y, w, h), CardCream, WoodBorder, borderThickness: 3, withShadow: true);
 
-            float curY = y + padY;
+            int curY = y + padY;
             if (!string.IsNullOrEmpty(wrappedTitle))
             {
-                b.DrawString(Game1.smallFont, wrappedTitle, new Vector2(x + padX, curY), InkPrimary, 0f, Vector2.Zero, titleScale, SpriteEffects.None, 0f);
-                curY += tSize.Y + gap;
+                DrawCrispText(b, Game1.smallFont, wrappedTitle, new Vector2(x + padX, curY), InkPrimary);
+                curY += (int)Math.Ceiling(tSize.Y) + gap;
             }
 
             if (!string.IsNullOrEmpty(wrappedSub))
             {
-                b.DrawString(Game1.smallFont, wrappedSub, new Vector2(x + padX, curY), InkSecondary, 0f, Vector2.Zero, subScale, SpriteEffects.None, 0f);
+                DrawCrispText(b, Game1.smallFont, wrappedSub, new Vector2(x + padX, curY), InkSecondary);
             }
         }
 
