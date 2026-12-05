@@ -52,7 +52,7 @@ namespace ValleyDreams.Services
     public sealed class DreamSubmissionClient
     {
         private const int CooldownSeconds = 10;
-        private const string ClientVersionHeaderValue = "1.1.2";
+        private const string ClientVersionHeaderValue = "1.2.0";
         private const int TargetMaxUploadBytes = 700_000;
         private const int MinAllowedPreviewBase64Chars = 12_000;
         private const int MaxPreviewRawBytes = 375_000;

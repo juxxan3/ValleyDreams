@@ -639,7 +639,7 @@ namespace ValleyDreams
 
         private void HandleStatusCommand(string command, string[] args)
         {
-            Monitor.Log("=== Valley Dreams v1.1.2 Status ===", LogLevel.Info);
+            Monitor.Log("=== Valley Dreams v1.2.0 Status ===", LogLevel.Info);
             bool hasBound = _catalog.HasActiveBoundDreamForCurrentSave(out string boundCode);
             Monitor.Log($"My Dream Code      : {_catalog.EnsureMyDreamCode()} (SaveBound={(hasBound ? boundCode : "none")}, theme={_catalog.Prefs.MyCardThemeId}, music={_catalog.Prefs.MyMusicTrackId}, host={_catalog.Prefs.MyHostArchetype})", LogLevel.Info);
             Monitor.Log($"Cloud Endpoint     : {(_submissionClient.IsCloudOnlineEnabled ? _config.SubmissionEndpointUrl : "Offline/Disabled")} (CacheMax={_config.CloudCacheMaxEntries})", LogLevel.Info);

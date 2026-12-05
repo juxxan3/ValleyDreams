@@ -400,5 +400,6 @@
   "tour.hud.vote_voted": "Voted {{rem}}/{{max}}",
   "tour.hud.vote_tooltip": "Vote for this farm in Farm of the Week (3 votes/week)",
   "tour.hud.kudos": "Kudos",
-  "tour.hud.kudos_tooltip": "Send a friendly Kudos stamp to this farm"
+  "tour.hud.kudos_tooltip": "Send a friendly Kudos stamp to this farm",
+  "badge.terraformed": "Terraformed"
 }

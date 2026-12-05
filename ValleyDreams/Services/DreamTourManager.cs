@@ -183,12 +183,16 @@ namespace ValleyDreams.Services
                 tourLoc.largeTerrainFeatures.Clear();
                 tourLoc.furniture.Clear();
 
+                // Apply custom terraformed terrain patches BEFORE populating buildings, crops, trees, and spawn
+                DreamTerrainBridgeService.ApplyTerrainPatchesToTourFarm(tourLoc, snap.TerrainPatches);
+
                 _shedDoors.Clear();
                 PopulateTourLocation(tourLoc, snap);
 
                 // Refresh all seasonal tilesheets & terrain visuals using the creator's overridden season
                 tourLoc.seasonUpdate(onLoad: true);
                 tourLoc.updateSeasonalTileSheets();
+                DreamTerrainBridgeService.ReapplyWaterFlagsAfterWarp(tourLoc, snap.TerrainPatches);
 
                 ActiveEntry = entry;
                 _activeInteriorSnapshot = null;
@@ -1184,7 +1188,10 @@ namespace ValleyDreams.Services
             if (newIsTour && e.NewLocation != null)
             {
                 if (string.Equals(e.NewLocation.Name, TourLocationName, StringComparison.OrdinalIgnoreCase))
+                {
                     _activeInteriorSnapshot = null;
+                    DreamTerrainBridgeService.ReapplyWaterFlagsAfterWarp(e.NewLocation, ActiveEntry?.Snapshot?.TerrainPatches);
+                }
 
                 // Keep custom farm music alive across exterior/interior transitions
                 if (ActiveEntry?.Snapshot != null && !string.Equals(ActiveEntry.Snapshot.MusicTrackId, "auto", StringComparison.OrdinalIgnoreCase))

@@ -145,6 +145,10 @@ namespace ValleyDreams.Services
 
         public int ShedsCount => Snapshot.ShedInteriors?.Count ?? 0;
 
+        public bool HasTerraformedTerrain => Snapshot.TerrainPatches is { Count: > 0 };
+
+        public int TerraformedTileCount => Snapshot.TerrainPatches?.Count ?? 0;
+
         public int CompatibilityPercent
         {
             get

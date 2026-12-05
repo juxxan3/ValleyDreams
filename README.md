@@ -1,4 +1,4 @@
-# Valley Dreams (v1.1.2)
+# Valley Dreams (v1.2.0)
 
 Visit other players' Stardew Valley farms and interiors via shareable **Dream Codes (`VD-XXXX-XXXX`)**, customize postcard-style **Dream Cards**, choose custom farm music, walk alongside ephemeral **Host Companions**, and decorate at pixel precision with **Free Decor Mode (`F7`)** — without ever modifying or risking your save file.
 
@@ -32,7 +32,7 @@ Visit other players' Stardew Valley farms and interiors via shareable **Dream Co
 ## Installation
 
 1. Install SMAPI `4.0.0+`.
-2. Download the latest release zip (`ValleyDreams-1.1.2.zip`).
+2. Download the latest release zip (`ValleyDreams-1.2.0.zip`).
 3. Extract the `ValleyDreams/` folder into your `Stardew Valley/Mods/` directory.
 4. Launch the game via SMAPI and visit the Valley Dreams mailbox in `BusStop` (tile `(26, 22)`).
 

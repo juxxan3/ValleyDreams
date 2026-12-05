@@ -59,6 +59,12 @@ namespace ValleyDreams.Models
         public string MusicTrackId { get; set; } = "auto";
 
         public DreamHostAppearance? HostAppearance { get; set; }
+
+        /// <summary>
+        /// Compact terrain diff patches vs vanilla base farm map: [X, Y, BackId, BuildingsId, FrontId, Flags].
+        /// Null when the farm has no custom terraformed tiles (0 extra JSON bytes).
+        /// </summary>
+        public List<int[]>? TerrainPatches { get; set; }
     }
 
     public sealed class DreamRectDto

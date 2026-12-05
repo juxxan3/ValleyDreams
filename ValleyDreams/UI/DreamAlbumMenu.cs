@@ -2613,10 +2613,19 @@ namespace ValleyDreams.UI
                 _helper.Translation.Get("album.card.no_preview"),
                 preserveFullImage: true);
 
-            // Season & Cloud/Mine badges top-left of big photo
+            // Season & Terraformed badges top-left of big photo
             string seasonLabel = LocalizeSeason(snap.Season);
             int sw = (int)Math.Ceiling(Game1.smallFont.MeasureString(seasonLabel).X) + 18;
             DrawBadge(b, new Rectangle(_detailPhotoBounds.X + 8, _detailPhotoBounds.Y + 8, sw, 28), seasonLabel, GetSeasonColor(snap.Season), Color.White, 1f);
+
+            if (entry.HasTerraformedTerrain)
+            {
+                string terraLabel = _helper.Translation.Get("badge.terraformed");
+                int tw = (int)Math.Ceiling(Game1.smallFont.MeasureString(terraLabel).X) + 18;
+                int tx = _detailPhotoBounds.X + 8 + sw + 6;
+                if (tx + tw <= _detailPhotoBounds.Right - 8)
+                    DrawBadge(b, new Rectangle(tx, _detailPhotoBounds.Y + 8, tw, 28), terraLabel, new Color(46, 134, 96), Color.White, 1f);
+            }
 
             // Overlay Zoom button bottom-right of photo
             int zoomW = 166;

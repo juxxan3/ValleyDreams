@@ -400,5 +400,6 @@
   "tour.hud.vote_voted": "Votada {{rem}}/{{max}}",
   "tour.hud.vote_tooltip": "Votar en Granja de la Semana (3 votos por semana)",
   "tour.hud.kudos": "Elogio",
-  "tour.hud.kudos_tooltip": "Enviar un sello positivo de elogio a esta granja"
+  "tour.hud.kudos_tooltip": "Enviar un sello positivo de elogio a esta granja",
+  "badge.terraformed": "Terraformada"
 }

@@ -267,6 +267,10 @@ namespace ValleyDreams.Services
                 snapshot.HouseInterior = ReadFarmHouseInterior();
                 ReadShedInteriors(farm, snapshot.ShedInteriors);
 
+                // Capture compact terrain diff patches vs vanilla base farm (0 extra bytes if untouched)
+                List<int[]> terrainPatches = DreamTerrainBridgeService.CaptureFarmTerrainPatches(farm);
+                snapshot.TerrainPatches = terrainPatches.Count > 0 ? terrainPatches : null;
+
                 // Automatic detection of external mods used in farm + interiors
                 snapshot.DetectedMods = DetectExternalMods(snapshot);
 
@@ -309,7 +313,7 @@ namespace ValleyDreams.Services
                     Game1.addHUDMessage(new HUDMessage(hudText, HUDMessage.achievement_type));
                 }
 
-                _monitor.Log($"[ValleyDreams] Exported '{farmName}' ({resolvedCode}) with house={(snapshot.HouseInterior != null ? "yes" : "no")}, sheds={snapshot.ShedInteriors.Count}, freeDecor={snapshot.FreeDecor.Count}, detectedMods={snapshot.DetectedMods.Count}.", LogLevel.Info);
+                _monitor.Log($"[ValleyDreams] Exported '{farmName}' ({resolvedCode}) with house={(snapshot.HouseInterior != null ? "yes" : "no")}, sheds={snapshot.ShedInteriors.Count}, freeDecor={snapshot.FreeDecor.Count}, terrainPatches={snapshot.TerrainPatches?.Count ?? 0}, detectedMods={snapshot.DetectedMods.Count}.", LogLevel.Info);
 
                 return new DreamExportResult
                 {
