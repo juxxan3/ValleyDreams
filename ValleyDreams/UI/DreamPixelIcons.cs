@@ -40,7 +40,8 @@ namespace ValleyDreams.UI
 
     public static class DreamPixelIcons
     {
-        private static readonly Texture2D?[] Cache = new Texture2D?[29];
+        // v1.3.2 (B15): auto-sized to the enum so adding icons never throws IndexOutOfRangeException.
+        private static readonly Texture2D?[] Cache = new Texture2D?[Enum.GetValues<DreamIconKind>().Length];
 
         public static void Draw(SpriteBatch b, DreamIconKind kind, Rectangle dest, Color tint)
         {
@@ -62,6 +63,8 @@ namespace ValleyDreams.UI
         private static Texture2D? GetOrCreate(DreamIconKind kind)
         {
             int idx = (int)kind;
+            if (idx < 0 || idx >= Cache.Length)
+                return null;
             if (Cache[idx] != null && !Cache[idx]!.IsDisposed)
                 return Cache[idx];
 

@@ -1112,6 +1112,13 @@ namespace ValleyDreams.Services
             return Prefs.MyDreamCode;
         }
 
+        /// <summary>v1.3.0: creator choice written into exported cards (Copiable vs Visit only), stored in player_prefs.json.</summary>
+        public void SetMyAllowFarmCopy(bool allow)
+        {
+            Prefs.MyAllowFarmCopy = allow;
+            SavePrefs();
+        }
+
         public string RegenerateMyDreamCode()
         {
             // Strict 1-farm-per-save rule: block rolling a new code while this save has an active farm
@@ -1521,10 +1528,29 @@ namespace ValleyDreams.Services
                     if (!entry.IsCloudStub)
                         return entry;
                 }
-                return _entries[0];
+
+                // v1.3.2 (B16): never return an undownloaded cloud stub as a ready tour; return null (or a random cloud stub via dedicated helper).
+                return null;
             }
 
             return candidates[_rng.Next(candidates.Count)];
+        }
+
+        /// <summary>v1.3.2 (B16): picks a random undownloaded cloud stub so Surprise Me can download it on demand.</summary>
+        public DreamCatalogEntry? GetRandomCloudStub(string? excludeId = null)
+        {
+            var stubs = new List<DreamCatalogEntry>();
+            foreach (DreamCatalogEntry entry in _entries)
+            {
+                if (entry.IsCloudStub &&
+                    !string.IsNullOrWhiteSpace(entry.Snapshot.DreamCode) &&
+                    !string.Equals(entry.Snapshot.Id, excludeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    stubs.Add(entry);
+                }
+            }
+
+            return stubs.Count > 0 ? stubs[_rng.Next(stubs.Count)] : null;
         }
 
         public DreamCatalogEntry? FindByIdOrIndex(string? query)

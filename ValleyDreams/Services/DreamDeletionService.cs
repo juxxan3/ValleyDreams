@@ -201,9 +201,8 @@ namespace ValleyDreams.Services
                     }
                 }
 
-                // 4. Remove from OwnedDreams, FavoriteIds & VisitedIds in player_prefs.json and reload catalog live
+                // 4. Remove from OwnedDreams, FavoriteIds & VisitedIds in player_prefs.json
                 _catalog.RemoveOwnedDreamReferences(normCode, entryIdsToClear);
-                _catalog.ReloadCatalog();
 
                 // 5. Trigger opt-in async Cloudflare DELETE if configured
                 _submissionClient.DeleteOnlineAsync(normCode, editToken);
@@ -223,6 +222,11 @@ namespace ValleyDreams.Services
                     Game1.addHUDMessage(new HUDMessage(failedMsg, HUDMessage.error_type));
 
                 return new DreamDeletionResult { Success = false, Message = failedMsg };
+            }
+            finally
+            {
+                // v1.3.2 (B18): always reload catalog even on partial failure so no card points at a deleted folder.
+                _catalog.ReloadCatalog();
             }
         }
 

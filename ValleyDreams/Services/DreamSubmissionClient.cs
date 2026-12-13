@@ -52,7 +52,7 @@ namespace ValleyDreams.Services
     public sealed class DreamSubmissionClient
     {
         private const int CooldownSeconds = 10;
-        private const string ClientVersionHeaderValue = "1.2.0";
+        private const string ClientVersionHeaderValue = "1.3.3";
         private const int TargetMaxUploadBytes = 700_000;
         private const int MinAllowedPreviewBase64Chars = 12_000;
         private const int MaxPreviewRawBytes = 375_000;
@@ -87,9 +87,12 @@ namespace ValleyDreams.Services
         private Func<string?>? _getActiveTourDreamCode;
 
         private readonly object _stateLock = new();
+        private readonly object _lastSuccessLock = new();
         private readonly ConcurrentQueue<(string Message, int HudType)> _pendingToasts = new();
         private readonly ConcurrentQueue<Action> _pendingMainThreadActions = new();
         private readonly HashSet<string> _reportedCodesThisSession = new(StringComparer.OrdinalIgnoreCase);
+        // v1.3.2 (M12): prevents double-click duplicate POSTs on heart/vote/kudos until callback completes
+        private readonly HashSet<string> _inFlightReactions = new(StringComparer.OrdinalIgnoreCase);
 
         private PendingUploadWait? _pendingUploadWait;
         private bool _isSubmitting;
@@ -169,8 +172,19 @@ namespace ValleyDreams.Services
                     System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
                     out DateTime parsed))
             {
-                _lastSuccessUtc = parsed;
+                lock (_lastSuccessLock)
+                    _lastSuccessUtc = parsed;
             }
+        }
+
+        public bool IsReactionInFlight(string? dreamCode, string actionName)
+        {
+            if (string.IsNullOrWhiteSpace(dreamCode) || string.IsNullOrWhiteSpace(actionName))
+                return false;
+
+            string key = $"{DreamCardProfile.NormalizeDreamCode(dreamCode)}|{actionName}";
+            lock (_stateLock)
+                return _inFlightReactions.Contains(key);
         }
 
         public void SetActiveTourCodeProvider(Func<string?> provider)
@@ -311,7 +325,11 @@ namespace ValleyDreams.Services
                 return;
             }
 
-            double elapsedSec = (DateTime.UtcNow - _lastSuccessUtc).TotalSeconds;
+            DateTime lastSuccessUtc;
+            lock (_lastSuccessLock)
+                lastSuccessUtc = _lastSuccessUtc;
+
+            double elapsedSec = (DateTime.UtcNow - lastSuccessUtc).TotalSeconds;
             if (elapsedSec < CooldownSeconds)
             {
                 int remaining = Math.Max(1, (int)Math.Ceiling(CooldownSeconds - elapsedSec));
@@ -354,6 +372,23 @@ namespace ValleyDreams.Services
         }
 
         private void DispatchPreparedUploadOnMainThread(PendingUploadWait pending)
+        {
+            // v1.3.1 (M10): a locked/deleted dream.json (OneDrive, antivirus) or a preview failure must never leave
+            // _isSubmitting stuck at true until the game restarts.
+            try
+            {
+                DispatchPreparedUploadCore(pending);
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Could not prepare the online upload for {pending.DreamCode}: {ex}", LogLevel.Error);
+                string msg = _helper.Translation.Get("submit.prepare_failed", new { zip = pending.ZipDisplay });
+                SetCompleted(false, msg, string.Empty);
+                EnqueueToast(msg, HUDMessage.error_type);
+            }
+        }
+
+        private void DispatchPreparedUploadCore(PendingUploadWait pending)
         {
             string dreamJsonPath = Path.Combine(pending.OutputFolder, "dream.json");
             string minifiedSnapshotJson = BuildMinifiedSnapshotJson(dreamJsonPath);
@@ -601,7 +636,8 @@ namespace ValleyDreams.Services
             bool wasUpdated = ExtractBoolProperty(responseBody, "updated");
             string receiptId = ExtractStringProperty(responseBody, "receiptId") ?? dreamCode;
 
-            _lastSuccessUtc = DateTime.UtcNow;
+            lock (_lastSuccessLock)
+                _lastSuccessUtc = DateTime.UtcNow;
             _pendingMainThreadActions.Enqueue(() => _catalog.MarkSubmittedNow());
             TryCopyDreamCodeToClipboard(dreamCode);
 
@@ -651,7 +687,7 @@ namespace ValleyDreams.Services
                     req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
-                    if (resp.StatusCode == HttpStatusCode.NotFound || resp.StatusCode == HttpStatusCode.Forbidden)
+                    if (resp.StatusCode == HttpStatusCode.NotFound)
                     {
                         string notFoundMsg = _helper.Translation.Get("cloud.not_found", new { code = normCode });
                         _pendingMainThreadActions.Enqueue(() =>
@@ -660,6 +696,17 @@ namespace ValleyDreams.Services
                         });
                         CompleteFetchOnMainThread(
                             new CloudFetchResult { Success = false, NotFound = true, DreamCode = normCode, Message = notFoundMsg },
+                            onCompletedOnMainThread);
+                        return;
+                    }
+
+                    // v1.3.2 (B17): treat HTTP 403 as an access/permission error WITHOUT deleting an existing local Cache\ copy.
+                    if (resp.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        _monitor.Log($"[ValleyDreams] Cloud GET {normCode} returned HTTP 403 (access denied); preserving any local cache copy.", LogLevel.Warn);
+                        string deniedMsg = _helper.Translation.Get("cloud.fetch_failed", new { code = normCode });
+                        CompleteFetchOnMainThread(
+                            new CloudFetchResult { Success = false, DreamCode = normCode, Message = deniedMsg },
                             onCompletedOnMainThread);
                         return;
                     }
@@ -838,6 +885,17 @@ namespace ValleyDreams.Services
                     string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                     ParsedCloudCatalog parsed = ParseCatalogResponse(body);
 
+                    // v1.3.1 (M8): a 200 with HTML (captive portal), {"ok":false}, invalid JSON or an unknown schema is a
+                    // server error, never an "empty catalog": the local Cache\ folders must not be purged.
+                    if (!parsed.ParseOk)
+                    {
+                        _monitor.Log($"[ValleyDreams] Cloud GET /catalog returned an unusable body ({parsed.ErrorReason}); local cache kept intact.", LogLevel.Warn);
+                        CompleteCatalogFetchOnMainThread(
+                            new CloudCatalogFetchResult { Success = false, Message = _helper.Translation.Get("album.cloud.invalid") },
+                            onCompletedOnMainThread);
+                        return;
+                    }
+
                     _pendingMainThreadActions.Enqueue(() =>
                     {
                         lock (_stateLock)
@@ -936,6 +994,24 @@ namespace ValleyDreams.Services
                 return;
             }
 
+            string inFlightKey = $"{normCode}|{actionName}";
+            lock (_stateLock)
+            {
+                if (!_inFlightReactions.Add(inFlightKey))
+                    return;
+            }
+
+            void CompleteOnMainThread(Action mainThreadAction)
+            {
+                _pendingMainThreadActions.Enqueue(() =>
+                {
+                    lock (_stateLock)
+                        _inFlightReactions.Remove(inFlightKey);
+
+                    mainThreadAction();
+                });
+            }
+
             string? editToken = sendEditToken ? _catalog.FindOwnedRecord(normCode)?.EditToken : null;
             DreamCommunityMeta baselineMeta = _catalog.FindEntryByCode(normCode)?.Community.Clone() ?? new DreamCommunityMeta();
             string reactUrl = $"{baseUrl}/react/{Uri.EscapeDataString(normCode)}";
@@ -964,7 +1040,7 @@ namespace ValleyDreams.Services
                         respBody.Contains("self_vote", StringComparison.OrdinalIgnoreCase))
                     {
                         string selfMsg = _helper.Translation.Get("community.vote.self_error");
-                        _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                        CompleteOnMainThread(() => onDone?.Invoke(new CommunityActionResult
                         {
                             Success = false,
                             SelfVoteBlocked = true,
@@ -979,7 +1055,7 @@ namespace ValleyDreams.Services
                     {
                         int maxV = _catalog.MaxWeeklyVotes;
                         string limMsg = _helper.Translation.Get("community.vote.limit_error", new { max = maxV });
-                        _pendingMainThreadActions.Enqueue(() =>
+                        CompleteOnMainThread(() =>
                         {
                             _catalog.UpdateWeeklyCompetitionState(null, 0, null);
                             onDone?.Invoke(new CommunityActionResult
@@ -999,7 +1075,7 @@ namespace ValleyDreams.Services
                     {
                         _monitor.Log($"[ValleyDreams] Cloud POST /react/{normCode} ({actionName}) returned HTTP {status}.", LogLevel.Warn);
                         string failMsg = _helper.Translation.Get("community.action.failed");
-                        _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                        CompleteOnMainThread(() => onDone?.Invoke(new CommunityActionResult
                         {
                             Success = false,
                             DreamCode = normCode,
@@ -1017,7 +1093,7 @@ namespace ValleyDreams.Services
                         out int? remVotes,
                         out int? maxVotes);
 
-                    _pendingMainThreadActions.Enqueue(() =>
+                    CompleteOnMainThread(() =>
                     {
                         if (remVotes.HasValue || maxVotes.HasValue)
                             _catalog.UpdateWeeklyCompetitionState(null, remVotes, maxVotes);
@@ -1042,7 +1118,7 @@ namespace ValleyDreams.Services
                 {
                     _monitor.Log($"[ValleyDreams] Cloud POST /react/{normCode} ({actionName}) failed: {ex.Message}", LogLevel.Warn);
                     string failMsg = _helper.Translation.Get("community.action.failed");
-                    _pendingMainThreadActions.Enqueue(() => onDone?.Invoke(new CommunityActionResult
+                    CompleteOnMainThread(() => onDone?.Invoke(new CommunityActionResult
                     {
                         Success = false,
                         DreamCode = normCode,
@@ -1395,13 +1471,21 @@ namespace ValleyDreams.Services
             public string? WeekKey { get; set; }
             public int? RemainingWeeklyVotes { get; set; }
             public int? MaxWeeklyVotes { get; set; }
+
+            /// <summary>v1.3.1 (M8): true only when the body was valid JSON with an explicit farms array.</summary>
+            public bool ParseOk { get; set; }
+
+            public string? ErrorReason { get; set; }
         }
 
-        private static ParsedCloudCatalog ParseCatalogResponse(string jsonText)
+        private ParsedCloudCatalog ParseCatalogResponse(string jsonText)
         {
             var result = new ParsedCloudCatalog();
             if (string.IsNullOrWhiteSpace(jsonText))
+            {
+                result.ErrorReason = "empty body";
                 return result;
+            }
 
             try
             {
@@ -1415,6 +1499,12 @@ namespace ValleyDreams.Services
                 }
                 else if (root.ValueKind == JsonValueKind.Object)
                 {
+                    if (root.TryGetProperty("ok", out JsonElement okEl) && okEl.ValueKind == JsonValueKind.False)
+                    {
+                        result.ErrorReason = "server answered ok:false";
+                        return result;
+                    }
+
                     result.WeekKey = TryGetStringAnyCase(root, "weekKey", "week_key");
                     result.RemainingWeeklyVotes = TryGetIntAnyCase(root, "remainingWeeklyVotes", "remaining_weekly_votes");
                     result.MaxWeeklyVotes = TryGetIntAnyCase(root, "maxWeeklyVotes", "max_weekly_votes");
@@ -1449,13 +1539,19 @@ namespace ValleyDreams.Services
                         !root.TryGetProperty("items", out arrayEl) &&
                         !root.TryGetProperty("results", out arrayEl))
                     {
+                        result.ErrorReason = "no farms/catalog/items/results array";
                         return result;
                     }
                 }
 
                 if (arrayEl.ValueKind != JsonValueKind.Array)
+                {
+                    result.ErrorReason = $"farms list is {arrayEl.ValueKind}, not an array";
                     return result;
+                }
 
+                // From here on the server explicitly sent a farms list (possibly empty): a purge is legitimate
+                result.ParseOk = true;
                 foreach (JsonElement item in arrayEl.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.Object)
@@ -1483,9 +1579,12 @@ namespace ValleyDreams.Services
                     });
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Return partial/empty catalog safely
+                // A body that is not valid JSON (or breaks mid-list) is a failed fetch: never purge the cache from it
+                result.ParseOk = false;
+                result.ErrorReason = ex.GetType().Name + ": " + ex.Message;
+                _monitor.Log($"[ValleyDreams] Cloud catalog JSON could not be parsed: {ex.Message}", LogLevel.Warn);
             }
 
             return result;

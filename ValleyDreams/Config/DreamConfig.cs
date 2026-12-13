@@ -34,6 +34,21 @@ namespace ValleyDreams.Config
         public string SubmissionEndpointUrl { get; set; } = DefaultEndpointUrl;
 
         public int CloudCacheMaxEntries { get; set; } = 30;
+
+        /// <summary>Safe Farm Copy is free by default; when true, the estimated gold cost is charged on apply.</summary>
+        public bool CopyUseGoldCost { get; set; } = false;
+
+        /// <summary>Default creator permission written into exported cards (AllowFarmCopy).</summary>
+        public bool DefaultAllowFarmCopy { get; set; } = true;
+
+        /// <summary>Ghost Blueprint (v1.3.0 Part 2): show / hide the active blueprint overlay.</summary>
+        public SButton ToggleBlueprintKey { get; set; } = SButton.F6;
+
+        /// <summary>Default overlay opacity for newly activated blueprints (0.25 to 0.85).</summary>
+        public float BlueprintOpacity { get; set; } = 0.55f;
+
+        /// <summary>Show the compact touch-friendly blueprint bar on the HUD.</summary>
+        public bool ShowBlueprintHudBar { get; set; } = true;
     }
 
     public interface IGenericModConfigMenuApi
@@ -68,6 +83,18 @@ namespace ValleyDreams.Config
             int? max = null,
             int? interval = null,
             Func<int, string>? formatValue = null,
+            string? fieldId = null);
+
+        void AddNumberOption(
+            IManifest mod,
+            Func<float> getValue,
+            Action<float> setValue,
+            Func<string> name,
+            Func<string>? tooltip = null,
+            float? min = null,
+            float? max = null,
+            float? interval = null,
+            Func<float, string>? formatValue = null,
             string? fieldId = null);
 
         void AddTextOption(

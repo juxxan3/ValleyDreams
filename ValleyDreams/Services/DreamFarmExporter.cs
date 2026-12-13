@@ -255,7 +255,8 @@ namespace ValleyDreams.Services
                     },
                     FreeDecor = _freeDecor.GetPlacementsForLocationKey("Farm"),
                     MusicTrackId = DreamMusicCatalog.NormalizeTrackId(musicTrackId),
-                    HostAppearance = CapturePlayerHostAppearance(authorName, welcomeMessage, hostArchetype, hostTourLine)
+                    HostAppearance = CapturePlayerHostAppearance(authorName, welcomeMessage, hostArchetype, hostTourLine),
+                    AllowFarmCopy = ResolveAllowFarmCopyPreference()
                 };
 
                 ReadBuildings(farm, snapshot.Buildings);
@@ -268,7 +269,7 @@ namespace ValleyDreams.Services
                 ReadShedInteriors(farm, snapshot.ShedInteriors);
 
                 // Capture compact terrain diff patches vs vanilla base farm (0 extra bytes if untouched)
-                List<int[]> terrainPatches = DreamTerrainBridgeService.CaptureFarmTerrainPatches(farm);
+                List<int[]> terrainPatches = DreamTerrainBridgeService.CaptureFarmTerrainPatches(farm, _monitor);
                 snapshot.TerrainPatches = terrainPatches.Count > 0 ? terrainPatches : null;
 
                 // Automatic detection of external mods used in farm + interiors
@@ -335,6 +336,58 @@ namespace ValleyDreams.Services
                 if (!suppressHudToast)
                     Game1.addHUDMessage(new HUDMessage(failed, HUDMessage.error_type));
                 return new DreamExportResult { Success = false, ErrorMessage = ex.Message };
+            }
+        }
+
+        /// <summary>Creator permission for Safe Farm Copy: player prefs first, then DreamConfig.DefaultAllowFarmCopy (default true).</summary>
+        public bool ResolveAllowFarmCopyPreference()
+        {
+            return _catalog.Prefs.MyAllowFarmCopy ?? _getConfig().DefaultAllowFarmCopy;
+        }
+
+        /// <summary>
+        /// Captures a complete in-memory snapshot of the live farm (exterior, FarmHouse, Sheds, FreeDecor,
+        /// TerrainPatches) for the pre-copy rollback backup. Writes no files, binds no Dream Code, takes no screenshot.
+        /// </summary>
+        public DreamFarmSnapshot? CaptureSnapshotForBackup()
+        {
+            if (!Context.IsWorldReady || Game1.getFarm() is not Farm farm)
+                return null;
+
+            try
+            {
+                string farmTypeId = Game1.GetFarmTypeID();
+                var snapshot = new DreamFarmSnapshot
+                {
+                    SchemaVersion = "1.0",
+                    Id = "rollback_backup",
+                    DreamCode = string.Empty,
+                    FarmName = ResolveCurrentFarmName(),
+                    AuthorName = string.IsNullOrWhiteSpace(Game1.player?.Name) ? "Farmer" : Game1.player.Name.Trim(),
+                    Season = string.IsNullOrWhiteSpace(Game1.currentSeason) ? "spring" : Game1.currentSeason,
+                    FarmTypeId = farmTypeId,
+                    MapPath = !string.IsNullOrWhiteSpace(farm.mapPath?.Value) ? farm.mapPath.Value : ResolveFallbackMapPath(farmTypeId),
+                    ExportedAtUtc = DateTime.UtcNow.ToString("O"),
+                    FreeDecor = _freeDecor.GetPlacementsForLocationKey("Farm"),
+                    AllowFarmCopy = false
+                };
+
+                ReadBuildings(farm, snapshot.Buildings);
+                ReadObjects(farm, snapshot.Objects);
+                ReadTerrainFeatures(farm, snapshot);
+                ReadFurniture(farm, snapshot.Furniture);
+                snapshot.HouseInterior = ReadFarmHouseInterior();
+                ReadShedInteriors(farm, snapshot.ShedInteriors);
+
+                List<int[]> terrainPatches = DreamTerrainBridgeService.CaptureFarmTerrainPatches(farm, _monitor);
+                snapshot.TerrainPatches = terrainPatches.Count > 0 ? terrainPatches : null;
+                snapshot.DetectedMods = DetectExternalMods(snapshot);
+                return snapshot;
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Backup snapshot capture failed: {ex}", LogLevel.Error);
+                return null;
             }
         }
 
@@ -578,7 +631,7 @@ namespace ValleyDreams.Services
             }
         }
 
-        private static void CopyDecoratableContents(DecoratableLocation loc, DreamInteriorSnapshot snap)
+        private void CopyDecoratableContents(DecoratableLocation loc, DreamInteriorSnapshot snap)
         {
             foreach (KeyValuePair<string, string> wp in loc.appliedWallpaper.Pairs)
             {
@@ -612,7 +665,10 @@ namespace ValleyDreams.Services
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Wall areas unavailable for '{loc.NameOrUniqueName}': {ex.Message}", LogLevel.Trace);
+            }
 
             try
             {
@@ -632,7 +688,10 @@ namespace ValleyDreams.Services
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] Floor areas unavailable for '{loc.NameOrUniqueName}': {ex.Message}", LogLevel.Trace);
+            }
 
             foreach (KeyValuePair<Vector2, TerrainFeature> pair in loc.terrainFeatures.Pairs)
             {

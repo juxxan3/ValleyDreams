@@ -8,8 +8,18 @@ using xTile.Tiles;
 
 namespace ValleyDreams.Services
 {
+    /// <summary>v1.3.2 (M4): lightweight SMAPI multiplayer payload syncing applied terrain patches from Host to Farmhands.</summary>
+    public sealed class CoopTerrainSyncMessage
+    {
+        public string FarmTypeId { get; set; } = string.Empty;
+        public bool Clear { get; set; }
+        public List<int[]> Patches { get; set; } = new();
+    }
+
     public static class DreamTerrainBridgeService
     {
+        public const string CoopTerrainMessageType = "ValleyDreams.CoopTerrainSync";
+        public const string CoopTerrainRequestMessageType = "ValleyDreams.CoopTerrainRequest";
         public const int MaxTerrainPatches = 3500;
 
         // Layer encoding sentinel values
@@ -38,7 +48,7 @@ namespace ValleyDreams.Services
             Outdoors2
         }
 
-        public static List<int[]> CaptureFarmTerrainPatches(Farm? liveFarm)
+        public static List<int[]> CaptureFarmTerrainPatches(Farm? liveFarm, StardewModdingAPI.IMonitor? monitor = null)
         {
             var patches = new List<int[]>();
             if (liveFarm?.Map == null || string.IsNullOrWhiteSpace(liveFarm.mapPath?.Value))
@@ -163,9 +173,10 @@ namespace ValleyDreams.Services
                     tempContent.Unload();
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Fail safely without blocking farm export
+                // Fail safely without blocking farm export, but never hide that the Dream ships without terraforming
+                monitor?.Log($"[ValleyDreams] Terrain capture failed: the export continues WITHOUT TerrainPatches ({patches.Count} captured before the error). {ex.GetType().Name}: {ex.Message}", StardewModdingAPI.LogLevel.Warn);
             }
 
             return patches;
@@ -194,6 +205,11 @@ namespace ValleyDreams.Services
             int layerH = backLayer.LayerHeight;
             EnsureWaterTilesGrid(tourFarm, layerW, layerH);
 
+            // v1.3.2 (B4): index any vanilla AnimatedTile water frames already present on Back so copied water stays animated.
+            Dictionary<int, AnimatedTile>? mainWaterAnims = null;
+            Dictionary<int, AnimatedTile>? secondaryWaterAnims = null;
+            CollectAnimatedWaterTemplates(backLayer, outdoorsMain, outdoors2, ref mainWaterAnims, ref secondaryWaterAnims);
+
             foreach (int[]? p in patches)
             {
                 if (p == null || p.Length < 6)
@@ -216,10 +232,17 @@ namespace ValleyDreams.Services
                 }
                 else if (backId >= 0)
                 {
-                    TileSheet sheet = (flags & FlagBackOutdoors2) != 0 ? secondarySheet : fallbackSheet;
+                    bool useOutdoors2 = (flags & FlagBackOutdoors2) != 0;
+                    TileSheet sheet = useOutdoors2 ? secondarySheet : fallbackSheet;
                     if (backId < sheet.TileCount)
                     {
-                        var tile = new StaticTile(backLayer, sheet, BlendMode.Alpha, backId);
+                        Tile? previousBack = backLayer.Tiles[x, y];
+                        string? previousType = previousBack != null && previousBack.Properties.TryGetValue("Type", out PropertyValue? prevTypeVal)
+                            ? prevTypeVal?.ToString()
+                            : null;
+
+                        bool patchIsWater = (flags & (FlagBackWater | FlagWaterIsWater)) != 0;
+                        Tile tile = CreateBackTile(backLayer, sheet, backId, patchIsWater, useOutdoors2 ? secondaryWaterAnims : mainWaterAnims);
 
                         if ((flags & FlagBackWater) != 0)
                             tile.Properties["Water"] = "T";
@@ -236,12 +259,16 @@ namespace ValleyDreams.Services
                         else
                             tile.Properties.Remove("Diggable");
 
+                        // v1.3.2 (B5): never force Type="Grass" on every non-water tile; keep Wood/Stone or tilesheet/original Type.
                         if ((flags & FlagBackTypeWood) != 0)
                             tile.Properties["Type"] = "Wood";
                         else if ((flags & FlagBackTypeStone) != 0)
                             tile.Properties["Type"] = "Stone";
-                        else if ((flags & FlagBackWater) == 0)
-                            tile.Properties["Type"] = "Grass";
+                        else if (!patchIsWater &&
+                                 (flags & FlagBackPassableFalse) == 0 &&
+                                 !string.IsNullOrWhiteSpace(previousType) &&
+                                 (tile.TileIndexProperties == null || !tile.TileIndexProperties.ContainsKey("Type")))
+                            tile.Properties["Type"] = previousType;
 
                         backLayer.Tiles[x, y] = tile;
                     }
@@ -333,6 +360,301 @@ namespace ValleyDreams.Services
             }
         }
 
+        /// <summary>
+        /// v1.3.2 (M5): Surgically restores only the patched (X, Y) coordinates from a temporary base map so spouse patios,
+        /// renovations and other mods' map overrides on untouched tiles stay intact. Falls back to reloadMap() only if no
+        /// coordinate list was supplied or the temporary base map could not be loaded.
+        /// </summary>
+        public static bool ResetLocationTerrainToBaseMap(GameLocation? location, out string error, List<int[]>? appliedPatches = null)
+        {
+            error = string.Empty;
+            if (location?.Map == null)
+            {
+                error = "Location map not available.";
+                return false;
+            }
+
+            if (appliedPatches != null && appliedPatches.Count > 0 && !string.IsNullOrWhiteSpace(location.mapPath?.Value))
+            {
+                if (TryResetPatchedTilesSurgically(location, appliedPatches))
+                    return true;
+            }
+
+            try
+            {
+                location.reloadMap();
+                RebuildWaterTilesFromMap(location);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static bool TryResetPatchedTilesSurgically(GameLocation location, List<int[]> appliedPatches)
+        {
+            try
+            {
+                using LocalizedContentManager tempContent = Game1.content.CreateTemporary();
+                try
+                {
+                    Map? baseMap = tempContent.Load<Map>(location.mapPath.Value);
+                    if (baseMap == null || location.Map == null)
+                        return false;
+
+                    Layer? liveBack = location.Map.GetLayer("Back");
+                    Layer? liveBldg = location.Map.GetLayer("Buildings");
+                    Layer? liveFront = location.Map.GetLayer("Front");
+                    Layer? baseBack = baseMap.GetLayer("Back");
+                    Layer? baseBldg = baseMap.GetLayer("Buildings");
+                    Layer? baseFront = baseMap.GetLayer("Front");
+                    if (liveBack == null || baseBack == null)
+                        return false;
+
+                    EnsureWaterTilesGrid(location, liveBack.LayerWidth, liveBack.LayerHeight);
+                    WaterTiles.WaterTileData[,]? waterGrid = location.waterTiles?.waterTiles;
+                    int waterW = waterGrid?.GetLength(0) ?? 0;
+                    int waterH = waterGrid?.GetLength(1) ?? 0;
+
+                    var sheetById = new Dictionary<string, TileSheet>(StringComparer.OrdinalIgnoreCase);
+                    foreach (TileSheet ts in location.Map.TileSheets)
+                    {
+                        if (!string.IsNullOrWhiteSpace(ts.Id))
+                            sheetById[ts.Id] = ts;
+                    }
+
+                    FindOutdoorsTileSheets(location.Map, out TileSheet? outdoorsMain, out TileSheet? outdoors2);
+
+                    foreach (int[]? p in appliedPatches)
+                    {
+                        if (p == null || p.Length < 2)
+                            continue;
+
+                        int x = p[0];
+                        int y = p[1];
+                        if (x < 0 || y < 0 || x >= liveBack.LayerWidth || y >= liveBack.LayerHeight)
+                            continue;
+
+                        RestoreSingleLayerTile(liveBack, baseBack, x, y, sheetById, outdoorsMain, outdoors2);
+                        if (liveBldg != null && baseBldg != null && x < liveBldg.LayerWidth && y < liveBldg.LayerHeight && x < baseBldg.LayerWidth && y < baseBldg.LayerHeight)
+                            RestoreSingleLayerTile(liveBldg, baseBldg, x, y, sheetById, outdoorsMain, outdoors2);
+                        if (liveFront != null && baseFront != null && x < liveFront.LayerWidth && y < liveFront.LayerHeight && x < baseFront.LayerWidth && y < baseFront.LayerHeight)
+                            RestoreSingleLayerTile(liveFront, baseFront, x, y, sheetById, outdoorsMain, outdoors2);
+
+                        if (waterGrid != null && x < waterW && y < waterH)
+                        {
+                            Tile? restoredBack = GetTileSafe(liveBack, x, y);
+                            bool isWater = HasPropertyKey(restoredBack, "Water");
+                            string? waterVal = isWater ? GetTileProperty(restoredBack, "Water") : null;
+                            bool isVisible = isWater && !string.Equals(waterVal, "I", StringComparison.OrdinalIgnoreCase);
+                            waterGrid[x, y] = new WaterTiles.WaterTileData(is_water: isWater, is_visible: isVisible);
+                        }
+                    }
+
+                    return true;
+                }
+                finally
+                {
+                    tempContent.Unload();
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static void RestoreSingleLayerTile(
+            Layer liveLayer,
+            Layer baseLayer,
+            int x,
+            int y,
+            Dictionary<string, TileSheet> liveSheetsById,
+            TileSheet? outdoorsMain,
+            TileSheet? outdoors2)
+        {
+            if (x >= baseLayer.LayerWidth || y >= baseLayer.LayerHeight)
+            {
+                liveLayer.Tiles[x, y] = null;
+                return;
+            }
+
+            Tile? src = baseLayer.Tiles[x, y];
+            if (src == null)
+            {
+                liveLayer.Tiles[x, y] = null;
+                return;
+            }
+
+            TileSheet? targetSheet = ResolveLiveSheet(src.TileSheet, liveSheetsById, outdoorsMain, outdoors2);
+            if (targetSheet == null)
+            {
+                liveLayer.Tiles[x, y] = null;
+                return;
+            }
+
+            Tile cloned;
+            if (src is AnimatedTile anim && anim.TileFrames != null && anim.TileFrames.Length > 0)
+            {
+                var frames = new StaticTile[anim.TileFrames.Length];
+                for (int i = 0; i < anim.TileFrames.Length; i++)
+                {
+                    StaticTile f = anim.TileFrames[i];
+                    TileSheet frameSheet = ResolveLiveSheet(f.TileSheet, liveSheetsById, outdoorsMain, outdoors2) ?? targetSheet;
+                    int idx = Math.Clamp(f.TileIndex, 0, Math.Max(0, frameSheet.TileCount - 1));
+                    frames[i] = new StaticTile(liveLayer, frameSheet, f.BlendMode, idx);
+                }
+
+                cloned = new AnimatedTile(liveLayer, frames, anim.FrameInterval);
+            }
+            else
+            {
+                int idx = Math.Clamp(src.TileIndex, 0, Math.Max(0, targetSheet.TileCount - 1));
+                cloned = new StaticTile(liveLayer, targetSheet, src.BlendMode, idx);
+            }
+
+            if (src.Properties != null)
+            {
+                foreach (KeyValuePair<string, PropertyValue> kv in src.Properties)
+                    cloned.Properties[kv.Key] = kv.Value;
+            }
+
+            liveLayer.Tiles[x, y] = cloned;
+        }
+
+        private static TileSheet? ResolveLiveSheet(
+            TileSheet? baseSheet,
+            Dictionary<string, TileSheet> liveSheetsById,
+            TileSheet? outdoorsMain,
+            TileSheet? outdoors2)
+        {
+            if (baseSheet == null)
+                return outdoorsMain ?? outdoors2;
+
+            if (!string.IsNullOrWhiteSpace(baseSheet.Id) && liveSheetsById.TryGetValue(baseSheet.Id, out TileSheet? exact))
+                return exact;
+
+            SheetKind kind = ClassifyTileSheet(baseSheet);
+            if (kind == SheetKind.Outdoors2)
+                return outdoors2 ?? outdoorsMain;
+            if (kind == SheetKind.OutdoorsMain)
+                return outdoorsMain ?? outdoors2;
+
+            return outdoorsMain ?? outdoors2;
+        }
+
+        private static void CollectAnimatedWaterTemplates(
+            Layer backLayer,
+            TileSheet? outdoorsMain,
+            TileSheet? outdoors2,
+            ref Dictionary<int, AnimatedTile>? mainTemplates,
+            ref Dictionary<int, AnimatedTile>? secondaryTemplates)
+        {
+            for (int y = 0; y < backLayer.LayerHeight; y++)
+            {
+                for (int x = 0; x < backLayer.LayerWidth; x++)
+                {
+                    if (backLayer.Tiles[x, y] is not AnimatedTile anim || anim.TileFrames == null || anim.TileFrames.Length == 0)
+                        continue;
+
+                    if (!HasPropertyKey(anim, "Water"))
+                        continue;
+
+                    TileSheet? sheet = anim.TileFrames[0].TileSheet;
+                    Dictionary<int, AnimatedTile>? target = null;
+                    if (sheet != null && sheet == outdoorsMain)
+                        target = mainTemplates ??= new Dictionary<int, AnimatedTile>();
+                    else if (sheet != null && sheet == outdoors2)
+                        target = secondaryTemplates ??= new Dictionary<int, AnimatedTile>();
+                    else
+                        continue;
+
+                    for (int i = 0; i < anim.TileFrames.Length; i++)
+                        target.TryAdd(anim.TileFrames[i].TileIndex, anim);
+                }
+            }
+        }
+
+        private static Tile CreateBackTile(
+            Layer backLayer,
+            TileSheet sheet,
+            int tileIndex,
+            bool isWater,
+            Dictionary<int, AnimatedTile>? waterTemplates)
+        {
+            if (isWater && waterTemplates != null && waterTemplates.TryGetValue(tileIndex, out AnimatedTile? template) && template.TileFrames.Length > 0)
+            {
+                var frames = new StaticTile[template.TileFrames.Length];
+                for (int i = 0; i < template.TileFrames.Length; i++)
+                {
+                    int idx = Math.Clamp(template.TileFrames[i].TileIndex, 0, Math.Max(0, sheet.TileCount - 1));
+                    frames[i] = new StaticTile(backLayer, sheet, BlendMode.Alpha, idx);
+                }
+
+                return new AnimatedTile(backLayer, frames, template.FrameInterval);
+            }
+
+            return new StaticTile(backLayer, sheet, BlendMode.Alpha, tileIndex);
+        }
+
+        /// <summary>True when the patch turns its tile into water (used to protect occupied tiles on real farms).</summary>
+        public static bool PatchMakesWater(int[]? patch)
+        {
+            return patch != null && patch.Length >= 6 && (patch[5] & FlagWaterIsWater) != 0;
+        }
+
+        /// <summary>True when the patch makes the tile non-walkable (water or Back/Buildings Passable=F).</summary>
+        public static bool PatchBlocksWalking(int[]? patch)
+        {
+            if (patch == null || patch.Length < 6)
+                return false;
+
+            int flags = patch[5];
+            return (flags & (FlagWaterIsWater | FlagBackPassableFalse | FlagBldgPassableFalse)) != 0 ||
+                   (patch[3] >= 0 && (flags & FlagBldgPassableTrue) == 0);
+        }
+
+        /// <summary>Applies patches on a real location and re-syncs water collision/animation in one call.</summary>
+        public static int ApplyTerrainPatchesToLocation(GameLocation? location, List<int[]>? patches)
+        {
+            if (location?.Map == null || patches == null || patches.Count == 0)
+                return 0;
+
+            ApplyTerrainPatchesToTourFarm(location, patches);
+            ReapplyWaterFlagsAfterWarp(location, patches);
+            return patches.Count;
+        }
+
+        private static void RebuildWaterTilesFromMap(GameLocation location)
+        {
+            Layer? back = location.Map?.GetLayer("Back");
+            if (back == null)
+                return;
+
+            int w = back.LayerWidth;
+            int h = back.LayerHeight;
+            var fresh = new WaterTiles(w, h);
+            bool anyWater = false;
+            for (int x = 0; x < w; x++)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    Tile? tile = back.Tiles[x, y];
+                    if (!HasPropertyKey(tile, "Water"))
+                        continue;
+
+                    string? value = GetTileProperty(tile, "Water");
+                    bool visible = !string.Equals(value, "I", StringComparison.OrdinalIgnoreCase);
+                    fresh.waterTiles[x, y] = new WaterTiles.WaterTileData(is_water: true, is_visible: visible);
+                    anyWater = true;
+                }
+            }
+
+            location.waterTiles = anyWater ? fresh : null;
+        }
+
         private static bool TryEncodeLayerDiff(Tile? liveTile, Tile? baseTile, out int encodedId, out bool isOutdoors2)
         {
             encodedId = TileUnchanged;
@@ -358,7 +680,9 @@ namespace ValleyDreams.Services
 
             if (baseTile == null)
             {
-                encodedId = liveTile.TileIndex;
+                encodedId = liveTile is AnimatedTile animLive && animLive.TileFrames.Length > 0
+                    ? animLive.TileFrames[0].TileIndex
+                    : liveTile.TileIndex;
                 return true;
             }
 
@@ -384,7 +708,9 @@ namespace ValleyDreams.Services
             if (sameIndex && sameSheet && sameWater && samePassable)
                 return false;
 
-            encodedId = liveTile.TileIndex;
+            encodedId = liveTile is AnimatedTile animDiff && animDiff.TileFrames.Length > 0
+                ? animDiff.TileFrames[0].TileIndex
+                : liveTile.TileIndex;
             return true;
         }
 

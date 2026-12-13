@@ -53,6 +53,12 @@ namespace ValleyDreams.Models
 
         public string LastSubmittedAtUtc { get; set; } = string.Empty;
 
+        /// <summary>
+        /// Player choice for Safe Farm Copy permission on exported cards. Null means
+        /// "use DreamConfig.DefaultAllowFarmCopy" (default true).
+        /// </summary>
+        public bool? MyAllowFarmCopy { get; set; }
+
         public List<OwnedDreamRecord> OwnedDreams { get; set; } = new();
 
         public Dictionary<string, string> SaveBoundDreams { get; set; } = new(StringComparer.OrdinalIgnoreCase);

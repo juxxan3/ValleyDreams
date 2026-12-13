@@ -7,6 +7,7 @@ using StardewModdingAPI.Events;
 using StardewValley;
 using StardewValley.Buffs;
 using StardewValley.Buildings;
+using StardewValley.Characters;
 using StardewValley.GameData.Characters;
 using StardewValley.Locations;
 using StardewValley.Menus;
@@ -24,6 +25,7 @@ namespace ValleyDreams.Services
         public const string TourHouseLocationName = "ValleyDreams_Tour_House";
         public const string TourShedLocationPrefix = "ValleyDreams_Tour_Shed_";
         public const string TourSpeedBuffId = "Juxxan3.ValleyDreams.TourStroll";
+        private const string BlockedWarpPlaceholder = "ValleyDreamsBlockedWarp";
 
         public static readonly Point DefaultSpawnTile = new(74, 15);
         public static readonly Point FallbackPorchSpawnTile = new(64, 17);
@@ -49,6 +51,75 @@ namespace ValleyDreams.Services
         private Point _interiorReturnExteriorTile = new(64, 15);
         private Point _interiorExitDoorTile = new(3, 11);
         private DreamInteriorSnapshot? _activeInteriorSnapshot;
+
+        // v1.3.1 anti-escape safety net: last ephemeral interior entered and a pending bounce-back from Cellar/FarmHouse
+        private string? _lastInteriorLocationName;
+        private Point _lastInteriorSpawnTile = new(3, 9);
+        private bool _pendingEscapeBounce;
+        private ulong _lastBlockedWarpHudTick;
+
+        // v1.3.2 (O4): silent-skip counter per tour/interior build (emits one Trace summary instead of empty catches)
+        private int _tourSkipCount;
+
+        // v1.3.2 (B2): cached Tour HUD layout & floating label measurements (rebuilt only on state/viewport/language change)
+        private sealed class CachedHudButton
+        {
+            public Rectangle Bounds;
+            public DreamIconKind Icon;
+            public string FittedLabel = string.Empty;
+            public Vector2 TextPos;
+            public Color BaseColor;
+            public Color IconColor;
+            public string Tooltip = string.Empty;
+        }
+
+        private readonly List<CachedHudButton> _cachedHudButtons = new();
+        private Rectangle _cachedHudBarRect;
+        private string _cachedHudHeaderText = string.Empty;
+        private Vector2 _cachedHudHeaderPos;
+        private Rectangle _cachedSeasonPillRect;
+        private string _cachedSeasonPillText = string.Empty;
+        private Vector2 _cachedSeasonPillTextPos;
+        private Color _cachedSeasonPillColor;
+        private bool _cachedHasPausedPill;
+        private Rectangle _cachedPausedPillRect;
+        private string _cachedPausedPillText = string.Empty;
+        private Vector2 _cachedPausedPillTextPos;
+        private bool _cachedHasCodePill;
+        private Rectangle _cachedCodePillRect;
+        private string _cachedCodePillText = string.Empty;
+        private Vector2 _cachedCodePillTextPos;
+
+        private bool _hudCacheValid;
+        private int _hudCacheViewportW;
+        private LocalizedContentManager.LanguageCode _hudCacheLang;
+        private string? _hudCacheDreamId;
+        private bool _hudCacheIsFav;
+        private bool _hudCachePaused;
+        private bool _hudCacheInsideInterior;
+        private int _hudCacheHearts;
+        private bool _hudCacheMyHearted;
+        private bool _hudCacheMyVoted;
+        private string? _hudCacheMyKudos;
+        private int _hudCacheRemVotes;
+        private int _hudCacheMaxVotes;
+        private bool _hudCacheAlreadyReported;
+        private bool _hudCacheConfirmReport;
+        private bool _hudCacheHostFollowing;
+
+        private string _cachedPhotoRestoreLabel = string.Empty;
+        private Vector2 _cachedPhotoRestoreTextPos;
+        private LocalizedContentManager.LanguageCode _photoCacheLang;
+
+        private LocalizedContentManager.LanguageCode _floatingLabelLang;
+        private string _cachedHouseDoorLabel = string.Empty;
+        private Vector2 _cachedHouseDoorLabelSize;
+        private string _cachedShedDoorLabel = string.Empty;
+        private Vector2 _cachedShedDoorLabelSize;
+        private string _cachedReturnPostLabel = string.Empty;
+        private Vector2 _cachedReturnPostLabelSize;
+        private string _cachedHostSignLabel = string.Empty;
+        private Vector2 _cachedHostSignLabelSize;
 
         // Interactive HUD button hitboxes (in UI viewport space)
         private Rectangle _btnFavBounds;
@@ -155,8 +226,23 @@ namespace ValleyDreams.Services
             if (!Context.IsWorldReady || entry?.Snapshot == null)
                 return false;
 
+            // v1.3.2 (A4): ephemeral ValleyDreams_Tour* locations exist only locally; block Farmhands in co-op.
+            if (Context.IsMultiplayer && !Context.IsMainPlayer)
+            {
+                PlaySafeSound("cancel", "smallSelect");
+                Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("tour.coop_host_only"), HUDMessage.error_type));
+                _monitor.Log("[ValleyDreams] Blocked Dream Tour start for multiplayer farmhand (Host-only in co-op).", LogLevel.Debug);
+                return false;
+            }
+
             try
             {
+                // v1.3.2 (M2): dismount cleanly before entering an ephemeral tour so the horse never enters the temporary map.
+                if (Game1.player != null && Game1.player.isRidingHorse() && Game1.player.mount != null)
+                    Game1.player.mount.dismount();
+
+                _tourSkipCount = 0;
+                _hudCacheValid = false;
                 PlaySafeSound("busDriveOff", "wand");
                 RemoveExistingTourLocations();
                 _hostCompanion.Clear();
@@ -242,6 +328,8 @@ namespace ValleyDreams.Services
                 Game1.addHUDMessage(HUDMessage.ForCornerTextbox(cornerMsg));
 
                 _monitor.Log($"[ValleyDreams] Started ephemeral tour '{snap.FarmName}' (@{snap.AuthorName}) on {mapPath} (music={snap.MusicTrackId}, spawn={spawnTile}).", LogLevel.Info);
+                if (_tourSkipCount > 0)
+                    _monitor.Log($"[ValleyDreams] Tour build skipped {_tourSkipCount} non-critical item/detail operation(s) in '{TourLocationName}'.", LogLevel.Trace);
                 return true;
             }
             catch (Exception ex)
@@ -276,7 +364,7 @@ namespace ValleyDreams.Services
             return StartTour(next);
         }
 
-        public bool LeaveTour()
+        public bool LeaveTour(bool lateReturn = false)
         {
             if (!Context.IsWorldReady)
                 return false;
@@ -284,12 +372,16 @@ namespace ValleyDreams.Services
             RemoveTourSpeedBuff();
             _hostCompanion.Clear();
 
+            if (Game1.player != null && Game1.player.isRidingHorse() && Game1.player.mount != null)
+                Game1.player.mount.dismount();
+
             if (!IsInAnyTourLocation)
             {
                 RemoveExistingTourLocations();
                 ActiveEntry = null;
                 _activeInteriorSnapshot = null;
                 _photoMode = false;
+                _hudCacheValid = false;
                 return false;
             }
 
@@ -300,6 +392,7 @@ namespace ValleyDreams.Services
             _isTransitioningInterior = false;
             _photoMode = false;
             _pendingHudReportCode = null;
+            _hudCacheValid = false;
             PlaySafeSound("busDriveOff", "wand");
 
             if (Game1.activeClickableMenu != null)
@@ -307,7 +400,7 @@ namespace ValleyDreams.Services
 
             Point returnTile = ResolveWalkableBusStopReturnTile();
             Game1.warpFarmer("BusStop", returnTile.X, returnTile.Y, 2);
-            Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("tour.returned"), HUDMessage.newQuest_type));
+            Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get(lateReturn ? "tour.late_return" : "tour.returned"), HUDMessage.newQuest_type));
             return true;
         }
 
@@ -378,11 +471,22 @@ namespace ValleyDreams.Services
             private readonly DreamInteriorSnapshot _snapshot;
             private readonly List<Rectangle> _wallRects;
             private readonly List<Rectangle> _floorRects;
+            private readonly IMonitor _log;
+            private readonly Action _onBlockedWarp;
+            private readonly Action _onSkip;
+            private readonly HashSet<string> _installedWallpaperSets;
+            // v1.3.3: sealed cellar stair opening tiles (solid collision) and the step just above them (interaction notice)
+            private readonly HashSet<Point> _blockedStairTiles = new();
+            private readonly HashSet<Point> _stairNotifyTiles = new();
 
-            public EphemeralDreamInterior(string mapPath, string locationName, DreamInteriorSnapshot snapshot, bool isHouse)
+            public EphemeralDreamInterior(string mapPath, string locationName, DreamInteriorSnapshot snapshot, bool isHouse, IMonitor monitor, Action onBlockedWarp, Action onSkip)
                 : base(mapPath, locationName)
             {
                 _snapshot = snapshot;
+                _log = monitor;
+                _onBlockedWarp = onBlockedWarp;
+                _onSkip = onSkip;
+                _installedWallpaperSets = FarmCopySafetyRules.LoadInstalledCustomWallpaperFloorSets();
                 IsOutdoors = false;
                 IsFarm = false;
 
@@ -408,7 +512,7 @@ namespace ValleyDreams.Services
                 return _floorRects.Count > 0 ? new List<Rectangle>(_floorRects) : base.getFloors();
             }
 
-            public void ApplySavedWallpapersAndFloors()
+            public void ApplySavedWallpapersAndFloors(bool countSkips = true)
             {
                 try
                 {
@@ -418,12 +522,24 @@ namespace ValleyDreams.Services
                     {
                         foreach (KeyValuePair<string, string> wp in _snapshot.Wallpapers)
                         {
+                            // v1.3.3: skip modded wallpaper sets not present in Data/AdditionalWallpaperFlooring (0 SMAPI errors)
+                            if (!FarmCopySafetyRules.IsWallpaperOrFloorAvailable(wp.Value, _installedWallpaperSets))
+                            {
+                                if (countSkips)
+                                    _onSkip();
+                                continue;
+                            }
+
                             try
                             {
                                 appliedWallpaper[wp.Key] = wp.Value;
                                 SetWallpaper(wp.Value, wp.Key);
                             }
-                            catch { }
+                            catch (Exception)
+                            {
+                                if (countSkips)
+                                    _onSkip();
+                            }
                         }
                         setWallpapers();
                     }
@@ -432,23 +548,136 @@ namespace ValleyDreams.Services
                     {
                         foreach (KeyValuePair<string, string> fl in _snapshot.Floors)
                         {
+                            // v1.3.3: skip modded floor sets not present in Data/AdditionalWallpaperFlooring (0 SMAPI errors)
+                            if (!FarmCopySafetyRules.IsWallpaperOrFloorAvailable(fl.Value, _installedWallpaperSets))
+                            {
+                                if (countSkips)
+                                    _onSkip();
+                                continue;
+                            }
+
                             try
                             {
                                 appliedFloor[fl.Key] = fl.Value;
                                 SetFloor(fl.Value, fl.Key);
                             }
-                            catch { }
+                            catch (Exception)
+                            {
+                                if (countSkips)
+                                    _onSkip();
+                            }
                         }
                         setFloors();
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    _log.Log($"[ValleyDreams] Could not apply saved wallpapers/floors in '{Name}': {ex.Message}", LogLevel.Trace);
+                }
+            }
+
+            // v1.3.3: register sealed stair tiles so players can never walk past the bottom of cellar stairs into the black void.
+            public void AddBlockedStairTile(Point tile)
+            {
+                _blockedStairTiles.Add(tile);
+            }
+
+            public void AddStairNotifyTile(Point tile)
+            {
+                _stairNotifyTiles.Add(tile);
+            }
+
+            public void FinalizeSealedStairTiles()
+            {
+                if (_blockedStairTiles.Count == 0)
+                    return;
+
+                foreach (Point blocked in _blockedStairTiles)
+                    _stairNotifyTiles.Remove(blocked);
+            }
+
+            public bool IsTargetingBlockedStair(Vector2 playerTile, Vector2 cursorTile, Vector2 grabTile)
+            {
+                if (_blockedStairTiles.Count == 0 && _stairNotifyTiles.Count == 0)
+                    return false;
+
+                var cursorPt = new Point((int)cursorTile.X, (int)cursorTile.Y);
+                var grabPt = new Point((int)grabTile.X, (int)grabTile.Y);
+                var playerPt = new Point((int)playerTile.X, (int)playerTile.Y);
+
+                if ((_blockedStairTiles.Contains(cursorPt) || _stairNotifyTiles.Contains(cursorPt)) &&
+                    Vector2.Distance(playerTile, cursorTile) <= 2.6f)
+                    return true;
+
+                if (_blockedStairTiles.Contains(grabPt) || _stairNotifyTiles.Contains(grabPt))
+                    return true;
+
+                return _stairNotifyTiles.Contains(playerPt) && Game1.player?.FacingDirection == 2;
+            }
+
+            public override bool isCollidingPosition(
+                Rectangle position,
+                xTile.Dimensions.Rectangle viewport,
+                bool isFarmer,
+                int damagesFarmer,
+                bool glider,
+                Character character,
+                bool pathfinding,
+                bool projectile = false,
+                bool ignoreCharacterRequirement = false,
+                bool skipCollisionEffects = false)
+            {
+                if (isFarmer && _blockedStairTiles.Count > 0)
+                {
+                    int minX = (int)Math.Floor(position.Left / (double)Game1.tileSize);
+                    int maxX = position.Width > 0 ? (int)Math.Floor((position.Right - 1) / (double)Game1.tileSize) : minX;
+                    int minY = (int)Math.Floor(position.Top / (double)Game1.tileSize);
+                    int maxY = position.Height > 0 ? (int)Math.Floor((position.Bottom - 1) / (double)Game1.tileSize) : minY;
+
+                    for (int tx = minX; tx <= maxX; tx++)
+                    {
+                        for (int ty = minY; ty <= maxY; ty++)
+                        {
+                            if (_blockedStairTiles.Contains(new Point(tx, ty)))
+                            {
+                                if (!skipCollisionEffects && !pathfinding && !projectile)
+                                    _onBlockedWarp();
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                return base.isCollidingPosition(position, viewport, isFarmer, damagesFarmer, glider, character, pathfinding, projectile, ignoreCharacterRequirement, skipCollisionEffects);
+            }
+
+            // v1.3.1 (C1): map TouchAction warps (cellar stairs, MagicWarp) must never leave an ephemeral Dream interior.
+            public override void performTouchAction(string[] action, Vector2 playerStandingPosition)
+            {
+                if (IsBlockedWarpAction(action))
+                {
+                    _onBlockedWarp();
+                    return;
+                }
+
+                base.performTouchAction(action, playerStandingPosition);
+            }
+
+            public override bool performAction(string[] action, Farmer who, xTile.Dimensions.Location tileLocation)
+            {
+                if (IsBlockedWarpAction(action))
+                {
+                    _onBlockedWarp();
+                    return true;
+                }
+
+                return base.performAction(action, who, tileLocation);
             }
 
             protected override void resetLocalState()
             {
                 base.resetLocalState();
-                ApplySavedWallpapersAndFloors();
+                ApplySavedWallpapersAndFloors(countSkips: false);
 
                 foreach (Furniture furn in furniture)
                 {
@@ -461,7 +690,10 @@ namespace ValleyDreams.Services
                         furn.updateDrawPosition();
                         furn.actionOnPlayerEntryOrPlacement(this, dropDown: false);
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _onSkip();
+                    }
                 }
             }
 
@@ -642,6 +874,7 @@ namespace ValleyDreams.Services
         {
             try
             {
+                _tourSkipCount = 0;
                 _isTransitioningInterior = true;
                 _interiorWarpCooldownTicks = 45;
 
@@ -653,20 +886,23 @@ namespace ValleyDreams.Services
                 for (int i = Game1.locations.Count - 1; i >= 0; i--)
                 {
                     if (string.Equals(Game1.locations[i]?.Name, locationName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        RescueHorsesFromTourLocation(Game1.locations[i]);
                         Game1.locations.RemoveAt(i);
+                    }
                 }
 
                 bool isHouse = locationName == TourHouseLocationName ||
                                snapshot.InteriorKey.StartsWith("Cabin_", StringComparison.OrdinalIgnoreCase);
 
-                var interior = new EphemeralDreamInterior(mapPath, locationName, snapshot, isHouse);
+                var interior = new EphemeralDreamInterior(mapPath, locationName, snapshot, isHouse, _monitor, NotifyBlockedTourWarp, () => _tourSkipCount++);
 
                 // Apply FarmHouse/Cabin structural map overrides (cellar stairs, crib, renovations, spouse room)
                 // BEFORE rewriting warps, reading wall/floor areas, and placing furniture so every room renders accurately.
                 if (isHouse)
                     ApplyFarmHouseMapOverrides(interior, snapshot);
 
-                // Capture all original exit warps targeting Farm and rewrite them cleanly to ValleyDreams_Tour!
+                // Capture all original exit warps targeting Farm FIRST so stair sealing never touches the main exit door.
                 var originalExitWarpTiles = new List<Point>();
                 foreach (Warp w in interior.warps)
                 {
@@ -684,7 +920,17 @@ namespace ValleyDreams.Services
                     originalExitWarpTiles.Add(new Point(primaryExitTile.X + 1, primaryExitTile.Y));
                 }
 
-                // Clear ALL original warps (including any cellar stairs) and add rewritten warps to ValleyDreams_Tour
+                var exitWarpSet = new HashSet<Point>(originalExitWarpTiles);
+
+                // v1.3.1 (C1) + v1.3.3: purge Back-layer TouchAction warps (cellar stairs) AND seal their collision
+                // (Passable="F" + EphemeralDreamInterior._blockedStairTiles) so visitors cannot walk into the black void.
+                int strippedTileWarps = StripInteriorWarpTileProperties(interior, exitWarpSet);
+                if (strippedTileWarps > 0)
+                    _monitor.Log($"[ValleyDreams] Neutralized and sealed {strippedTileWarps} map tile warp(s) in '{locationName}' (cellar stairs blocked).", LogLevel.Trace);
+
+                // Clear ALL GameLocation.warps and rewrite the exits to ValleyDreams_Tour. Cellar stairs are NOT warps entries:
+                // they are Back-layer TouchAction tile properties, purged above by StripInteriorWarpTileProperties and
+                // blocked again at runtime by EphemeralDreamInterior.performTouchAction.
                 interior.warps.Clear();
                 foreach (Point exitPt in originalExitWarpTiles)
                 {
@@ -714,8 +960,13 @@ namespace ValleyDreams.Services
                 if (!interior.isTileOnMap(new Point(primaryExitTile.X, spawnY)))
                     spawnY = Math.Max(1, primaryExitTile.Y - 1);
 
+                _lastInteriorLocationName = locationName;
+                _lastInteriorSpawnTile = new Point(primaryExitTile.X, spawnY);
+
                 Game1.warpFarmer(locationName, primaryExitTile.X, spawnY, 0);
                 Game1.addHUDMessage(new HUDMessage(enterToast, HUDMessage.newQuest_type));
+                if (_tourSkipCount > 0)
+                    _monitor.Log($"[ValleyDreams] Interior build skipped {_tourSkipCount} non-critical item/detail operation(s) in '{locationName}'.", LogLevel.Trace);
                 return true;
             }
             catch (Exception ex)
@@ -725,6 +976,143 @@ namespace ValleyDreams.Services
                 Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("tour.failed"), HUDMessage.error_type));
                 return false;
             }
+        }
+
+        /// <summary>True for map actions that would teleport the player (Warp, MagicWarp, LockedDoorWarp, WarpCommunityCenter...).</summary>
+        private static bool IsBlockedWarpAction(string[]? action)
+        {
+            if (action == null || action.Length == 0)
+                return false;
+
+            string verb = (action[0] ?? string.Empty).Trim();
+            return verb.Equals(BlockedWarpPlaceholder, StringComparison.OrdinalIgnoreCase) ||
+                   verb.StartsWith("Warp", StringComparison.OrdinalIgnoreCase) ||
+                   verb.StartsWith("MagicWarp", StringComparison.OrdinalIgnoreCase) ||
+                   verb.StartsWith("LockedDoorWarp", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsBlockedWarpPropertyValue(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return false;
+
+            return IsBlockedWarpAction(ArgUtility.SplitBySpace(value.Trim()));
+        }
+
+        /// <summary>
+        /// Removes Back "TouchAction" and Buildings "Action" warp properties from every tile of an ephemeral interior map,
+        /// and seals the cellar stair opening (Passable="F" + EphemeralDreamInterior blocked tiles) so players cannot step into the void.
+        /// </summary>
+        private int StripInteriorWarpTileProperties(GameLocation interior, HashSet<Point> exitWarpTiles)
+        {
+            if (interior.Map == null)
+                return 0;
+
+            int stripped = 0;
+            EphemeralDreamInterior? ephemeral = interior as EphemeralDreamInterior;
+            xTile.Layers.Layer? backLayer = interior.Map.GetLayer("Back");
+
+            (string Layer, string Property)[] targets =
+            {
+                ("Back", "TouchAction"),
+                ("Buildings", "Action")
+            };
+
+            foreach ((string layerName, string propertyName) in targets)
+            {
+                xTile.Layers.Layer? layer = interior.Map.GetLayer(layerName);
+                if (layer == null)
+                    continue;
+
+                bool isBackTouchWarp = string.Equals(layerName, "Back", StringComparison.Ordinal);
+
+                for (int x = 0; x < layer.LayerWidth; x++)
+                {
+                    for (int y = 0; y < layer.LayerHeight; y++)
+                    {
+                        try
+                        {
+                            xTile.Tiles.Tile? tile = layer.Tiles[x, y];
+                            if (tile == null)
+                                continue;
+
+                            bool wasBlockedWarp = false;
+
+                            if (tile.Properties.TryGetValue(propertyName, out xTile.ObjectModel.PropertyValue? own) &&
+                                IsBlockedWarpPropertyValue(own?.ToString()))
+                            {
+                                tile.Properties.Remove(propertyName);
+                                stripped++;
+                                wasBlockedWarp = true;
+                            }
+
+                            // Tilesheet-level properties cannot be removed per tile: shadow them with a harmless no-op value.
+                            if (!tile.Properties.ContainsKey(propertyName) &&
+                                tile.TileIndexProperties.TryGetValue(propertyName, out xTile.ObjectModel.PropertyValue? sheet) &&
+                                IsBlockedWarpPropertyValue(sheet?.ToString()))
+                            {
+                                tile.Properties[propertyName] = BlockedWarpPlaceholder;
+                                stripped++;
+                                wasBlockedWarp = true;
+                            }
+
+                            if (wasBlockedWarp && isBackTouchWarp)
+                                SealCellarWarpStairTile(ephemeral, backLayer, x, y, exitWarpTiles);
+                        }
+                        catch (Exception ex)
+                        {
+                            _monitor.Log($"[ValleyDreams] Could not inspect tile ({x},{y}) on '{layerName}' in '{interior.Name}': {ex.Message}", LogLevel.Trace);
+                        }
+                    }
+                }
+            }
+
+            ephemeral?.FinalizeSealedStairTiles();
+            return stripped;
+        }
+
+        private static void SealCellarWarpStairTile(
+            EphemeralDreamInterior? ephemeral,
+            xTile.Layers.Layer? backLayer,
+            int x,
+            int y,
+            HashSet<Point> exitWarpTiles)
+        {
+            Point[] solidTiles =
+            {
+                new Point(x, y),
+                new Point(x, y + 1)
+            };
+
+            foreach (Point pt in solidTiles)
+            {
+                if (exitWarpTiles.Contains(pt))
+                    continue;
+
+                ephemeral?.AddBlockedStairTile(pt);
+
+                if (backLayer != null && pt.X >= 0 && pt.Y >= 0 && pt.X < backLayer.LayerWidth && pt.Y < backLayer.LayerHeight)
+                {
+                    xTile.Tiles.Tile? backTile = backLayer.Tiles[pt.X, pt.Y];
+                    if (backTile != null)
+                        backTile.Properties["Passable"] = "F";
+                }
+            }
+
+            Point abovePt = new(x, y - 1);
+            if (!exitWarpTiles.Contains(abovePt) && abovePt.Y >= 0)
+                ephemeral?.AddStairNotifyTile(abovePt);
+        }
+
+        /// <summary>Clean localized HUD notice when a map warp (cellar stairs) is blocked inside a Dream Tour (~4s cooldown).</summary>
+        private void NotifyBlockedTourWarp()
+        {
+            if (_lastBlockedWarpHudTick != 0 && ModEntry.CurrentTick - _lastBlockedWarpHudTick < 240)
+                return;
+
+            _lastBlockedWarpHudTick = ModEntry.CurrentTick;
+            PlaySafeSound("cancel", "smallSelect");
+            Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("tour.cellar_closed"), HUDMessage.error_type));
         }
 
         private void ApplyFarmHouseMapOverrides(DecoratableLocation interior, DreamInteriorSnapshot snap)
@@ -912,17 +1300,27 @@ namespace ValleyDreams.Services
                 try
                 {
                     interior.ReadWallpaperAndFloorTileData();
+                    HashSet<string> installedSets = FarmCopySafetyRules.LoadInstalledCustomWallpaperFloorSets();
 
                     if (snap.Wallpapers != null)
                     {
                         foreach (KeyValuePair<string, string> wp in snap.Wallpapers)
                         {
+                            if (!FarmCopySafetyRules.IsWallpaperOrFloorAvailable(wp.Value, installedSets))
+                            {
+                                _tourSkipCount++;
+                                continue;
+                            }
+
                             try
                             {
                                 interior.appliedWallpaper[wp.Key] = wp.Value;
                                 interior.SetWallpaper(wp.Value, wp.Key);
                             }
-                            catch { }
+                            catch (Exception)
+                            {
+                                _tourSkipCount++;
+                            }
                         }
                         interior.setWallpapers();
                     }
@@ -931,12 +1329,21 @@ namespace ValleyDreams.Services
                     {
                         foreach (KeyValuePair<string, string> fl in snap.Floors)
                         {
+                            if (!FarmCopySafetyRules.IsWallpaperOrFloorAvailable(fl.Value, installedSets))
+                            {
+                                _tourSkipCount++;
+                                continue;
+                            }
+
                             try
                             {
                                 interior.appliedFloor[fl.Key] = fl.Value;
                                 interior.SetFloor(fl.Value, fl.Key);
                             }
-                            catch { }
+                            catch (Exception)
+                            {
+                                _tourSkipCount++;
+                            }
                         }
                         interior.setFloors();
                     }
@@ -957,7 +1364,10 @@ namespace ValleyDreams.Services
                         if (interior.isTileOnMap(tile))
                             interior.terrainFeatures[tile] = new Flooring(string.IsNullOrWhiteSpace(fl.WhichFloor) ? "0" : fl.WhichFloor);
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
             }
 
@@ -1004,7 +1414,7 @@ namespace ValleyDreams.Services
                 if (f.IsOn)
                     furn.IsOn = true;
 
-                try { furn.addLights(); } catch { }
+                try { furn.addLights(); } catch (Exception) { _tourSkipCount++; }
 
                 if (!string.IsNullOrWhiteSpace(f.HeldObjectQualifiedId) && ItemRegistry.Exists(f.HeldObjectQualifiedId))
                 {
@@ -1033,7 +1443,10 @@ namespace ValleyDreams.Services
                             furn.SetHeldObject(held);
                         }
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
 
                 if (furn is FishTankFurniture tank && f.HeldItemIds != null && f.HeldItemIds.Count > 0)
@@ -1053,14 +1466,17 @@ namespace ValleyDreams.Services
                         tank.ResetFish();
                         tank.UpdateDecorAndFish();
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
 
                 loc.furniture.Add(furn);
 
                 if (isInterior)
                 {
-                    try { furn.actionOnPlayerEntryOrPlacement(loc, dropDown: false); } catch { }
+                    try { furn.actionOnPlayerEntryOrPlacement(loc, dropDown: false); } catch (Exception) { _tourSkipCount++; }
                 }
             }
             catch (Exception ex)
@@ -1100,7 +1516,10 @@ namespace ValleyDreams.Services
                         if (displayItem != null)
                             sign.displayItem.Value = displayItem;
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
                 else if (obj is IndoorPot pot && pot.hoeDirt?.Value != null)
                 {
@@ -1124,7 +1543,10 @@ namespace ValleyDreams.Services
                             dirt.crop = crop;
                         }
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
                 else if (!string.IsNullOrWhiteSpace(o.HeldObjectQualifiedId) && ItemRegistry.Exists(o.HeldObjectQualifiedId))
                 {
@@ -1134,11 +1556,14 @@ namespace ValleyDreams.Services
                         if (held != null)
                             obj.heldObject.Value = held;
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
 
-                try { obj.reloadSprite(); } catch { }
-                try { obj.initializeLightSource(tile, false); } catch { }
+                try { obj.reloadSprite(); } catch (Exception) { _tourSkipCount++; }
+                try { obj.initializeLightSource(tile, false); } catch (Exception) { _tourSkipCount++; }
 
                 loc.objects[tile] = obj;
             }
@@ -1148,10 +1573,64 @@ namespace ValleyDreams.Services
             }
         }
 
+        /// <summary>
+        /// A warp out of the tour is legitimate when the mod started it (LeaveTour / BusStop) or when it targets a
+        /// normal escape destination (Totems, Return Scepter, Farm...). Only the real Cellar* and FarmHouse/Cabin interiors
+        /// are blocked, since they can only be reached from inside a Dream house through leftover map warps.
+        /// </summary>
+        private bool IsUnauthorizedTourEscape(GameLocation? newLocation)
+        {
+            if (_leavingInProgress || ActiveEntry == null || newLocation == null || Game1.newDay)
+                return false;
+
+            string name = newLocation.Name ?? string.Empty;
+            bool isCellarOrHouse = name.StartsWith("Cellar", StringComparison.OrdinalIgnoreCase) || newLocation is FarmHouse;
+            if (!isCellarOrHouse)
+                return false;
+
+            return Game1.getLocationFromName(TourLocationName) != null;
+        }
+
+        private void ProcessPendingEscapeBounce()
+        {
+            if (!_pendingEscapeBounce)
+                return;
+
+            if (!Context.IsWorldReady || ActiveEntry == null)
+            {
+                _pendingEscapeBounce = false;
+                return;
+            }
+
+            if (Game1.isWarping || Game1.fadeToBlack || Game1.eventUp)
+                return;
+
+            _pendingEscapeBounce = false;
+
+            if (!string.IsNullOrEmpty(_lastInteriorLocationName) && Game1.getLocationFromName(_lastInteriorLocationName) != null)
+            {
+                _isTransitioningInterior = true;
+                Game1.warpFarmer(_lastInteriorLocationName, _lastInteriorSpawnTile.X, _lastInteriorSpawnTile.Y, 0);
+                return;
+            }
+
+            GameLocation? exterior = Game1.getLocationFromName(TourLocationName);
+            if (exterior != null)
+            {
+                Point safeReturn = FindWalkableExteriorReturnTile(exterior, _interiorReturnExteriorTile);
+                Game1.warpFarmer(TourLocationName, safeReturn.X, safeReturn.Y, 2);
+                return;
+            }
+
+            LeaveTour();
+        }
+
         public void OnUpdateTicked()
         {
             if (_interiorWarpCooldownTicks > 0)
                 _interiorWarpCooldownTicks--;
+
+            ProcessPendingEscapeBounce();
 
             if (!IsInAnyTourLocation)
             {
@@ -1163,6 +1642,14 @@ namespace ValleyDreams.Services
             DreamConfig cfg = _getConfig();
             if (cfg.PauseTimeDuringTour)
                 Game1.gameTimeInterval = 0;
+
+            // v1.3.2 (M1): prevent 2:00 AM pass-out inside an ephemeral tour location.
+            if (!_leavingInProgress && !Game1.isWarping && !Game1.fadeToBlack && Game1.timeOfDay >= 2550)
+            {
+                _monitor.Log($"[ValleyDreams] Clock reached {Game1.timeOfDay} during tour; returning visitor to BusStop before 2:00 AM.", LogLevel.Info);
+                LeaveTour(lateReturn: true);
+                return;
+            }
 
             if (cfg.TourWalkSpeedBoost)
             {
@@ -1199,8 +1686,17 @@ namespace ValleyDreams.Services
 
                 _hostCompanion.OnTourLocationChanged(e.NewLocation);
             }
+            else if (oldWasTour && !newIsTour && IsUnauthorizedTourEscape(e.NewLocation))
+            {
+                // v1.3.1 (C1 safety net): any unexpected map warp into the real Cellar/FarmHouse while touring is undone.
+                // The tour is NOT purged; OnUpdateTicked sends the visitor straight back inside the Dream.
+                _pendingEscapeBounce = true;
+                NotifyBlockedTourWarp();
+                _monitor.Log($"[ValleyDreams] Blocked unauthorized tour exit to '{e.NewLocation?.Name}'; returning the visitor to the Dream.", LogLevel.Debug);
+            }
             else if (oldWasTour && !newIsTour)
             {
+                _pendingEscapeBounce = false;
                 RemoveTourSpeedBuff();
                 _hostCompanion.Clear();
                 RemoveExistingTourLocations();
@@ -1270,6 +1766,9 @@ namespace ValleyDreams.Services
                 {
                     if (_interiorWarpCooldownTicks == 0 && IsTargetingTile(playerTile, cursorTile, grabTile, _interiorExitDoorTile, allowOneAbove: true))
                         ExitInteriorToTourFarm();
+                    else if (Game1.currentLocation is EphemeralDreamInterior ephemeralInterior &&
+                             ephemeralInterior.IsTargetingBlockedStair(playerTile, cursorTile, grabTile))
+                        NotifyBlockedTourWarp();
                     return;
                 }
 
@@ -1480,11 +1979,12 @@ namespace ValleyDreams.Services
 
             if (!_photoMode && Context.IsPlayerFree)
             {
+                EnsureFloatingLabelsCache();
                 if (ActiveEntry?.Snapshot?.HouseInterior != null &&
                     Vector2.Distance(playerTile, new Vector2(_houseDoorTile.X, _houseDoorTile.Y)) <= 3.0f)
                 {
                     Vector2 local = Game1.GlobalToLocal(Game1.viewport, new Vector2(_houseDoorTile.X * Game1.tileSize + 32f, (_houseDoorTile.Y - 1) * Game1.tileSize));
-                    DrawFloatingLabel(b, local, _helper.Translation.Get("tour.interior.house_label"), 0.99f);
+                    DrawFloatingLabel(b, local, _cachedHouseDoorLabel, _cachedHouseDoorLabelSize, 0.99f);
                 }
 
                 foreach (var (doorTile, _, _) in _shedDoors)
@@ -1492,7 +1992,7 @@ namespace ValleyDreams.Services
                     if (Vector2.Distance(playerTile, new Vector2(doorTile.X, doorTile.Y)) <= 3.0f)
                     {
                         Vector2 local = Game1.GlobalToLocal(Game1.viewport, new Vector2(doorTile.X * Game1.tileSize + 32f, (doorTile.Y - 1) * Game1.tileSize));
-                        DrawFloatingLabel(b, local, _helper.Translation.Get("tour.interior.shed_label"), 0.99f);
+                        DrawFloatingLabel(b, local, _cachedShedDoorLabel, _cachedShedDoorLabelSize, 0.99f);
                     }
                 }
             }
@@ -1554,23 +2054,28 @@ namespace ValleyDreams.Services
 
         private void DrawPhotoRestorePill(SpriteBatch b, int mx, int my)
         {
-            string label = _helper.Translation.Get("tour.hud.photo_restore");
-            Vector2 sz = Game1.smallFont.MeasureString(label);
-            int w = (int)Math.Ceiling(sz.X) + 46;
-            int h = 40;
-            _photoRestoreBounds = new Rectangle(14, 14, w, h);
+            if (string.IsNullOrEmpty(_cachedPhotoRestoreLabel) || _photoCacheLang != LocalizedContentManager.CurrentLanguageCode)
+            {
+                _photoCacheLang = LocalizedContentManager.CurrentLanguageCode;
+                _cachedPhotoRestoreLabel = _helper.Translation.Get("tour.hud.photo_restore").ToString();
+                Vector2 sz = Game1.smallFont.MeasureString(_cachedPhotoRestoreLabel);
+                int w = (int)Math.Ceiling(sz.X) + 46;
+                int h = 40;
+                _photoRestoreBounds = new Rectangle(14, 14, w, h);
+                int textY = (int)Math.Round(_photoRestoreBounds.Y + (_photoRestoreBounds.Height - sz.Y) / 2f);
+                _cachedPhotoRestoreTextPos = new Vector2(46, textY);
+            }
 
             bool hovered = _photoRestoreBounds.Contains(mx, my);
             float alpha = hovered ? 0.94f : 0.48f;
 
-            b.Draw(Game1.staminaRect, new Rectangle(12, 12, w + 4, h + 4), new Color(34, 92, 98) * alpha);
+            b.Draw(Game1.staminaRect, new Rectangle(12, 12, _photoRestoreBounds.Width + 4, _photoRestoreBounds.Height + 4), new Color(34, 92, 98) * alpha);
             b.Draw(Game1.staminaRect, _photoRestoreBounds, DreamUiTheme.CardCream * alpha);
             DreamPixelIcons.Draw(b, DreamIconKind.Camera, new Rectangle(22, 25, 18, 18), new Color(36, 134, 142) * alpha);
-            int textY = (int)Math.Round(_photoRestoreBounds.Y + (_photoRestoreBounds.Height - sz.Y) / 2f);
-            b.DrawString(Game1.smallFont, label, new Vector2(46, textY), DreamUiTheme.InkPrimary * alpha, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
+            b.DrawString(Game1.smallFont, _cachedPhotoRestoreLabel, _cachedPhotoRestoreTextPos, DreamUiTheme.InkPrimary * alpha, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
         }
 
-        private void DrawInteractiveTourHudBar(SpriteBatch b, int mx, int my)
+        private void EnsureTourHudLayout()
         {
             DreamFarmSnapshot snap = ActiveEntry!.Snapshot;
             bool isFav = _catalog.IsFavorite(ActiveEntry);
@@ -1580,9 +2085,51 @@ namespace ValleyDreams.Services
                                  !ActiveEntry.IsOwnedByPlayer &&
                                  !ActiveEntry.IsLocalExport &&
                                  _reportCloudDreamCallback != null;
+            bool alreadyReported = showReportBtn && _hasReportedCallback != null && _hasReportedCallback(snap.DreamCode);
+            bool confirmReport = showReportBtn && !alreadyReported && string.Equals(_pendingHudReportCode, snap.DreamCode, StringComparison.OrdinalIgnoreCase);
+            DreamCommunityMeta comm = ActiveEntry.Community;
+            int viewportW = Game1.uiViewport.Width;
+            LocalizedContentManager.LanguageCode lang = LocalizedContentManager.CurrentLanguageCode;
+
+            if (_hudCacheValid &&
+                _hudCacheViewportW == viewportW &&
+                _hudCacheLang == lang &&
+                string.Equals(_hudCacheDreamId, snap.Id, StringComparison.Ordinal) &&
+                _hudCacheIsFav == isFav &&
+                _hudCachePaused == paused &&
+                _hudCacheInsideInterior == insideInterior &&
+                _hudCacheHearts == comm.HeartsCount &&
+                _hudCacheMyHearted == comm.MyHearted &&
+                _hudCacheMyVoted == comm.MyVoted &&
+                string.Equals(_hudCacheMyKudos, comm.MyKudos, StringComparison.Ordinal) &&
+                _hudCacheRemVotes == _catalog.RemainingWeeklyVotes &&
+                _hudCacheMaxVotes == _catalog.MaxWeeklyVotes &&
+                _hudCacheAlreadyReported == alreadyReported &&
+                _hudCacheConfirmReport == confirmReport &&
+                _hudCacheHostFollowing == _hostCompanion.IsFollowing)
+            {
+                return;
+            }
+
+            _hudCacheValid = true;
+            _hudCacheViewportW = viewportW;
+            _hudCacheLang = lang;
+            _hudCacheDreamId = snap.Id;
+            _hudCacheIsFav = isFav;
+            _hudCachePaused = paused;
+            _hudCacheInsideInterior = insideInterior;
+            _hudCacheHearts = comm.HeartsCount;
+            _hudCacheMyHearted = comm.MyHearted;
+            _hudCacheMyVoted = comm.MyVoted;
+            _hudCacheMyKudos = comm.MyKudos;
+            _hudCacheRemVotes = _catalog.RemainingWeeklyVotes;
+            _hudCacheMaxVotes = _catalog.MaxWeeklyVotes;
+            _hudCacheAlreadyReported = alreadyReported;
+            _hudCacheConfirmReport = confirmReport;
+            _hudCacheHostFollowing = _hostCompanion.IsFollowing;
 
             string seasonName = LocalizeSeason(snap.Season);
-            string headerText = $"{snap.FarmName}  ·  {snap.AuthorName}";
+            string headerText = $"{snap.FarmName}  -  {snap.AuthorName}";
 
             bool showCommunity = ActiveEntry.IsCloudOrigin &&
                                  !string.IsNullOrWhiteSpace(snap.DreamCode) &&
@@ -1592,34 +2139,29 @@ namespace ValleyDreams.Services
                                !ActiveEntry.IsLocalExport &&
                                _toggleVoteCallback != null;
             bool showKudosBtn = showCommunity && _sendKudosCallback != null;
-            DreamCommunityMeta comm = ActiveEntry.Community;
 
-            string favLabel = _helper.Translation.Get("tour.hud.favorite");
-            string heartBase = _helper.Translation.Get("tour.hud.heart");
+            string favLabel = _helper.Translation.Get("tour.hud.favorite").ToString();
+            string heartBase = _helper.Translation.Get("tour.hud.heart").ToString();
             string heartLabel = comm.HeartsCount > 0 ? $"{heartBase} ({comm.HeartsCount})" : heartBase;
             string voteLabel = _helper.Translation.Get(
                 comm.MyVoted ? "tour.hud.vote_voted" : "tour.hud.vote",
-                new { rem = _catalog.RemainingWeeklyVotes, max = _catalog.MaxWeeklyVotes });
-            string kudosLabel = _helper.Translation.Get("tour.hud.kudos");
-            string nextLabel = _helper.Translation.Get("tour.hud.next");
-            string albumLabel = _helper.Translation.Get("tour.hud.album");
-            string hostLabel = _helper.Translation.Get("tour.hud.host");
-            string photoLabel = _helper.Translation.Get("tour.hud.photo");
-            bool alreadyReported = showReportBtn && _hasReportedCallback != null && _hasReportedCallback(snap.DreamCode);
-            bool confirmReport = showReportBtn && !alreadyReported && string.Equals(_pendingHudReportCode, snap.DreamCode, StringComparison.OrdinalIgnoreCase);
+                new { rem = _catalog.RemainingWeeklyVotes, max = _catalog.MaxWeeklyVotes }).ToString();
+            string kudosLabel = _helper.Translation.Get("tour.hud.kudos").ToString();
+            string nextLabel = _helper.Translation.Get("tour.hud.next").ToString();
+            string albumLabel = _helper.Translation.Get("tour.hud.album").ToString();
+            string hostLabel = _helper.Translation.Get("tour.hud.host").ToString();
+            string photoLabel = _helper.Translation.Get("tour.hud.photo").ToString();
             string reportLabel = alreadyReported
                 ? _helper.Translation.Get("album.details.reported_button").ToString()
                 : (confirmReport
                     ? _helper.Translation.Get("album.details.report_confirm").ToString()
                     : _helper.Translation.Get("tour.hud.report").ToString());
-            string exitIntLabel = _helper.Translation.Get("tour.hud.exit_interior");
-            string leaveLabel = _helper.Translation.Get("tour.hud.leave");
+            string exitIntLabel = _helper.Translation.Get("tour.hud.exit_interior").ToString();
+            string leaveLabel = _helper.Translation.Get("tour.hud.leave").ToString();
 
-            const float btnScale = 1f;
-            int btnH = 38;
-            int gap = 6;
-
-            int CalcBtnW(string text) => Math.Max(78, (int)Math.Ceiling(Game1.smallFont.MeasureString(text).X) + 34);
+            const int btnH = 38;
+            const int gap = 6;
+            static int CalcBtnW(string text) => Math.Max(78, (int)Math.Ceiling(Game1.smallFont.MeasureString(text).X) + 34);
 
             int wFav = CalcBtnW(favLabel);
             int wHeart = showCommunity ? CalcBtnW(heartLabel) : 0;
@@ -1633,7 +2175,7 @@ namespace ValleyDreams.Services
             int wExitInt = insideInterior ? CalcBtnW(exitIntLabel) : 0;
             int wLeave = CalcBtnW(leaveLabel);
 
-            var allBtnWidths = new List<int> { wFav };
+            var allBtnWidths = new List<int>(11) { wFav };
             if (showCommunity) allBtnWidths.Add(wHeart);
             if (showVoteBtn) allBtnWidths.Add(wVote);
             if (showKudosBtn) allBtnWidths.Add(wKudos);
@@ -1645,7 +2187,7 @@ namespace ValleyDreams.Services
             if (insideInterior) allBtnWidths.Add(wExitInt);
             allBtnWidths.Add(wLeave);
 
-            int maxBarW = Math.Max(560, Game1.uiViewport.Width - 280);
+            int maxBarW = Math.Max(560, viewportW - 280);
             int availMaxRowW = maxBarW - 28;
             int simRows = 1;
             int simX = 0;
@@ -1670,16 +2212,9 @@ namespace ValleyDreams.Services
                 ? maxBarW
                 : Math.Min(Math.Max(maxUsedRowW + 28, 660), maxBarW);
             int barH = 54 + simRows * (btnH + 8) + 8;
-            int barX = 16;
-            int barY = 14;
-
-            DreamUiTheme.DrawPanelBox(
-                b,
-                new Rectangle(barX, barY, barW, barH),
-                DreamUiTheme.ParchmentMain * 0.96f,
-                DreamUiTheme.WoodBorder,
-                borderThickness: 3,
-                withShadow: true);
+            const int barX = 16;
+            const int barY = 14;
+            _cachedHudBarRect = new Rectangle(barX, barY, barW, barH);
 
             int infoX = barX + 14;
             int infoY = barY + 10;
@@ -1689,27 +2224,46 @@ namespace ValleyDreams.Services
                 ? (int)Math.Ceiling(Game1.smallFont.MeasureString(codeText).X) + 18
                 : 0;
 
-            string pausedText = _helper.Translation.Get("tour.time_paused_badge");
-            int seasonPillW = (int)Math.Ceiling(Game1.smallFont.MeasureString(seasonName).X) + 18;
-            int pausedPillW = paused ? (int)Math.Ceiling(Game1.smallFont.MeasureString(pausedText).X) + 18 : 0;
+            string pausedText = _helper.Translation.Get("tour.time_paused_badge").ToString();
+            Vector2 seasonSz = Game1.smallFont.MeasureString(seasonName);
+            int seasonPillW = (int)Math.Ceiling(seasonSz.X) + 18;
+            Vector2 pausedSz = paused ? Game1.smallFont.MeasureString(pausedText) : Vector2.Zero;
+            int pausedPillW = paused ? (int)Math.Ceiling(pausedSz.X) + 18 : 0;
             int rightBadgesW = seasonPillW + (paused ? pausedPillW + 8 : 0) + (codePillW > 0 ? codePillW + 8 : 0) + 18;
             int maxHeaderW = Math.Max(120, barW - rightBadgesW - 22);
 
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, headerText, new Vector2(infoX, infoY + 3), maxHeaderW, DreamUiTheme.InkPrimary, scale: 1f);
+            _cachedHudHeaderText = DreamUiTheme.TrimEllipsis(Game1.smallFont, headerText, maxHeaderW);
+            _cachedHudHeaderPos = new Vector2(infoX, infoY + 3);
 
             int badgeX = barX + barW - 14 - seasonPillW;
-            DrawPill(b, new Rectangle(badgeX, infoY, seasonPillW, 30), seasonName, GetSeasonColor(snap.Season), Color.White, 1f);
+            _cachedSeasonPillRect = new Rectangle(badgeX, infoY, seasonPillW, 30);
+            _cachedSeasonPillText = seasonName;
+            _cachedSeasonPillColor = GetSeasonColor(snap.Season);
+            _cachedSeasonPillTextPos = new Vector2(
+                (int)Math.Round(_cachedSeasonPillRect.X + (_cachedSeasonPillRect.Width - seasonSz.X) / 2f),
+                (int)Math.Round(_cachedSeasonPillRect.Y + (_cachedSeasonPillRect.Height - seasonSz.Y) / 2f));
 
+            _cachedHasPausedPill = paused;
             if (paused)
             {
                 badgeX -= pausedPillW + 8;
-                DrawPill(b, new Rectangle(badgeX, infoY, pausedPillW, 30), pausedText, new Color(76, 112, 146), Color.White, 1f);
+                _cachedPausedPillRect = new Rectangle(badgeX, infoY, pausedPillW, 30);
+                _cachedPausedPillText = pausedText;
+                _cachedPausedPillTextPos = new Vector2(
+                    (int)Math.Round(_cachedPausedPillRect.X + (_cachedPausedPillRect.Width - pausedSz.X) / 2f),
+                    (int)Math.Round(_cachedPausedPillRect.Y + (_cachedPausedPillRect.Height - pausedSz.Y) / 2f));
             }
 
-            if (codePillW > 0)
+            _cachedHasCodePill = codePillW > 0;
+            if (_cachedHasCodePill)
             {
                 badgeX -= codePillW + 8;
-                DrawPill(b, new Rectangle(badgeX, infoY, codePillW, 30), codeText, DreamUiTheme.TealAction, Color.White, 1f);
+                _cachedCodePillRect = new Rectangle(badgeX, infoY, codePillW, 30);
+                _cachedCodePillText = codeText;
+                Vector2 codeSz = Game1.smallFont.MeasureString(codeText);
+                _cachedCodePillTextPos = new Vector2(
+                    (int)Math.Round(_cachedCodePillRect.X + (_cachedCodePillRect.Width - codeSz.X) / 2f),
+                    (int)Math.Round(_cachedCodePillRect.Y + (_cachedCodePillRect.Height - codeSz.Y) / 2f));
             }
 
             int btnY = barY + 54;
@@ -1742,219 +2296,141 @@ namespace ValleyDreams.Services
             _btnExitInteriorBounds = insideInterior ? PlaceHudBtn(wExitInt) : Rectangle.Empty;
             _btnLeaveBounds = PlaceHudBtn(wLeave);
 
-            string? tooltip = null;
+            _cachedHudButtons.Clear();
+            void AddBtn(Rectangle bounds, DreamIconKind icon, string label, Color baseColor, Color iconColor, string tooltip)
+            {
+                int maxTextW = Math.Max(14, bounds.Width - 32);
+                string fitted = DreamUiTheme.TrimEllipsis(Game1.smallFont, label, maxTextW);
+                Vector2 tsz = Game1.smallFont.MeasureString(fitted);
+                int textY = (int)Math.Round(bounds.Y + (bounds.Height - tsz.Y) / 2f);
+                _cachedHudButtons.Add(new CachedHudButton
+                {
+                    Bounds = bounds,
+                    Icon = icon,
+                    FittedLabel = fitted,
+                    TextPos = new Vector2(bounds.X + 27, textY),
+                    BaseColor = baseColor,
+                    IconColor = iconColor,
+                    Tooltip = tooltip
+                });
+            }
 
-            DrawHudButton(
-                b,
+            AddBtn(
                 _btnFavBounds,
                 isFav ? DreamIconKind.StarFilled : DreamIconKind.StarOutline,
                 favLabel,
                 isFav ? new Color(228, 166, 36) : new Color(172, 128, 72),
                 isFav ? new Color(255, 248, 200) : Color.White,
-                mx,
-                my,
-                btnScale,
-                ref tooltip,
-                _helper.Translation.Get("tour.hud.favorite_tooltip"));
+                _helper.Translation.Get("tour.hud.favorite_tooltip").ToString());
 
             if (showCommunity)
             {
-                DrawHudButton(
-                    b,
+                AddBtn(
                     _btnHeartBounds,
                     comm.MyHearted ? DreamIconKind.HeartFilled : DreamIconKind.HeartOutline,
                     heartLabel,
                     comm.MyHearted ? DreamUiTheme.RoseHeart : new Color(164, 90, 108),
                     comm.MyHearted ? new Color(255, 224, 232) : Color.White,
-                    mx,
-                    my,
-                    btnScale,
-                    ref tooltip,
-                    _helper.Translation.Get("tour.hud.heart_tooltip"));
+                    _helper.Translation.Get("tour.hud.heart_tooltip").ToString());
             }
 
             if (showVoteBtn)
             {
-                DrawHudButton(
-                    b,
+                AddBtn(
                     _btnVoteBounds,
                     DreamIconKind.Trophy,
                     voteLabel,
                     comm.MyVoted ? DreamUiTheme.AmberGold : new Color(156, 118, 48),
                     comm.MyVoted ? new Color(255, 248, 198) : Color.White,
-                    mx,
-                    my,
-                    btnScale,
-                    ref tooltip,
-                    _helper.Translation.Get("tour.hud.vote_tooltip"));
+                    _helper.Translation.Get("tour.hud.vote_tooltip").ToString());
             }
 
             if (showKudosBtn)
             {
                 bool hasKudos = !string.IsNullOrWhiteSpace(comm.MyKudos);
-                DrawHudButton(
-                    b,
+                AddBtn(
                     _btnKudosBounds,
                     DreamIconKind.Sparkle,
                     kudosLabel,
                     hasKudos ? DreamUiTheme.PurpleAccent : new Color(122, 92, 148),
                     hasKudos ? new Color(255, 242, 196) : Color.White,
-                    mx,
-                    my,
-                    btnScale,
-                    ref tooltip,
-                    _helper.Translation.Get("tour.hud.kudos_tooltip"));
+                    _helper.Translation.Get("tour.hud.kudos_tooltip").ToString());
             }
 
-            DrawHudButton(
-                b,
-                _btnNextBounds,
-                DreamIconKind.Next,
-                nextLabel,
-                new Color(44, 148, 156),
-                Color.White,
-                mx,
-                my,
-                btnScale,
-                ref tooltip,
-                _helper.Translation.Get("tour.hud.next_tooltip"));
-
-            DrawHudButton(
-                b,
-                _btnAlbumBounds,
-                DreamIconKind.Album,
-                albumLabel,
-                new Color(78, 136, 94),
-                Color.White,
-                mx,
-                my,
-                btnScale,
-                ref tooltip,
-                _helper.Translation.Get("tour.hud.album_tooltip"));
-
-            DrawHudButton(
-                b,
+            AddBtn(_btnNextBounds, DreamIconKind.Next, nextLabel, new Color(44, 148, 156), Color.White, _helper.Translation.Get("tour.hud.next_tooltip").ToString());
+            AddBtn(_btnAlbumBounds, DreamIconKind.Album, albumLabel, new Color(78, 136, 94), Color.White, _helper.Translation.Get("tour.hud.album_tooltip").ToString());
+            AddBtn(
                 _btnHostBounds,
                 DreamIconKind.Check,
                 hostLabel,
                 _hostCompanion.IsFollowing ? new Color(142, 88, 174) : new Color(116, 96, 126),
                 Color.White,
-                mx,
-                my,
-                btnScale,
-                ref tooltip,
-                _helper.Translation.Get("tour.hud.host_tooltip"));
-
-            DrawHudButton(
-                b,
-                _btnPhotoBounds,
-                DreamIconKind.Camera,
-                photoLabel,
-                new Color(98, 114, 152),
-                Color.White,
-                mx,
-                my,
-                btnScale,
-                ref tooltip,
-                _helper.Translation.Get("tour.hud.photo_tooltip"));
+                _helper.Translation.Get("tour.hud.host_tooltip").ToString());
+            AddBtn(_btnPhotoBounds, DreamIconKind.Camera, photoLabel, new Color(98, 114, 152), Color.White, _helper.Translation.Get("tour.hud.photo_tooltip").ToString());
 
             if (showReportBtn)
             {
                 Color repColor = alreadyReported
                     ? new Color(128, 118, 112)
                     : (confirmReport ? new Color(196, 52, 46) : new Color(162, 96, 66));
-
-                DrawHudButton(
-                    b,
-                    _btnReportBounds,
-                    DreamIconKind.Flag,
-                    reportLabel,
-                    repColor,
-                    Color.White,
-                    mx,
-                    my,
-                    btnScale,
-                    ref tooltip,
-                    _helper.Translation.Get("tour.hud.report_tooltip"));
+                AddBtn(_btnReportBounds, DreamIconKind.Flag, reportLabel, repColor, Color.White, _helper.Translation.Get("tour.hud.report_tooltip").ToString());
             }
 
             if (insideInterior)
             {
-                DrawHudButton(
-                    b,
-                    _btnExitInteriorBounds,
-                    DreamIconKind.Door,
-                    exitIntLabel,
-                    new Color(204, 124, 38),
-                    Color.White,
-                    mx,
-                    my,
-                    btnScale,
-                    ref tooltip,
-                    _helper.Translation.Get("tour.hud.exit_interior_tooltip"));
+                AddBtn(_btnExitInteriorBounds, DreamIconKind.Door, exitIntLabel, new Color(204, 124, 38), Color.White, _helper.Translation.Get("tour.hud.exit_interior_tooltip").ToString());
             }
 
-            DrawHudButton(
+            AddBtn(_btnLeaveBounds, DreamIconKind.Bus, leaveLabel, DreamUiTheme.RedAlert, Color.White, _helper.Translation.Get("tour.hud.leave_tooltip").ToString());
+        }
+
+        private void DrawInteractiveTourHudBar(SpriteBatch b, int mx, int my)
+        {
+            EnsureTourHudLayout();
+
+            DreamUiTheme.DrawPanelBox(
                 b,
-                _btnLeaveBounds,
-                DreamIconKind.Bus,
-                leaveLabel,
-                DreamUiTheme.RedAlert,
-                Color.White,
-                mx,
-                my,
-                btnScale,
-                ref tooltip,
-                _helper.Translation.Get("tour.hud.leave_tooltip"));
+                _cachedHudBarRect,
+                DreamUiTheme.ParchmentMain * 0.96f,
+                DreamUiTheme.WoodBorder,
+                borderThickness: 3,
+                withShadow: true);
+
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, _cachedHudHeaderText, _cachedHudHeaderPos, DreamUiTheme.InkPrimary);
+            DrawCachedPill(b, _cachedSeasonPillRect, _cachedSeasonPillText, _cachedSeasonPillTextPos, _cachedSeasonPillColor, Color.White);
+
+            if (_cachedHasPausedPill)
+                DrawCachedPill(b, _cachedPausedPillRect, _cachedPausedPillText, _cachedPausedPillTextPos, new Color(76, 112, 146), Color.White);
+
+            if (_cachedHasCodePill)
+                DrawCachedPill(b, _cachedCodePillRect, _cachedCodePillText, _cachedCodePillTextPos, DreamUiTheme.TealAction, Color.White);
+
+            string? tooltip = null;
+            for (int i = 0; i < _cachedHudButtons.Count; i++)
+            {
+                CachedHudButton btn = _cachedHudButtons[i];
+                bool hovered = btn.Bounds.Contains(mx, my);
+                if (hovered)
+                    tooltip = btn.Tooltip;
+
+                Color fill = hovered ? Color.Lerp(btn.BaseColor, Color.White, 0.18f) : btn.BaseColor;
+                Color border = Color.Lerp(btn.BaseColor, Color.Black, 0.35f);
+
+                b.Draw(Game1.staminaRect, new Rectangle(btn.Bounds.X - 2, btn.Bounds.Y - 2, btn.Bounds.Width + 4, btn.Bounds.Height + 4), border);
+                b.Draw(Game1.staminaRect, btn.Bounds, fill);
+                DreamPixelIcons.Draw(b, btn.Icon, new Rectangle(btn.Bounds.X + 7, btn.Bounds.Y + (btn.Bounds.Height - 16) / 2, 16, 16), btn.IconColor);
+                DreamUiTheme.DrawCrispText(b, Game1.smallFont, btn.FittedLabel, btn.TextPos, Color.White, darkShadowForLightText: true);
+            }
 
             if (!string.IsNullOrWhiteSpace(tooltip))
                 DreamUiTheme.DrawTooltipBox(b, tooltip);
         }
 
-        private static void DrawHudButton(
-            SpriteBatch b,
-            Rectangle bounds,
-            DreamIconKind icon,
-            string label,
-            Color baseColor,
-            Color iconColor,
-            int mx,
-            int my,
-            float textScale,
-            ref string? hoveredTooltip,
-            string tooltipText)
+        private static void DrawCachedPill(SpriteBatch b, Rectangle bounds, string text, Vector2 textPos, Color bg, Color fg)
         {
-            bool hovered = bounds.Contains(mx, my);
-            if (hovered)
-                hoveredTooltip = tooltipText;
-
-            Color fill = hovered ? Color.Lerp(baseColor, Color.White, 0.18f) : baseColor;
-            Color border = Color.Lerp(baseColor, Color.Black, 0.35f);
-
-            b.Draw(Game1.staminaRect, new Rectangle(bounds.X - 2, bounds.Y - 2, bounds.Width + 4, bounds.Height + 4), border);
-            b.Draw(Game1.staminaRect, bounds, fill);
-
-            int iconSize = 16;
-            DreamPixelIcons.Draw(b, icon, new Rectangle(bounds.X + 7, bounds.Y + (bounds.Height - iconSize) / 2, iconSize, iconSize), iconColor);
-
-            float effectiveScale = Math.Max(1f, textScale);
-            int textX = bounds.X + 27;
-            int maxTextW = Math.Max(14, bounds.Width - 32);
-            string fitted = TrimTextToWidth(Game1.smallFont, label, (int)(maxTextW / effectiveScale));
-            Vector2 tsz = Game1.smallFont.MeasureString(fitted) * effectiveScale;
-            int textY = (int)Math.Round(bounds.Y + (bounds.Height - tsz.Y) / 2f);
-            DreamUiTheme.DrawCrispText(b, Game1.smallFont, fitted, new Vector2(textX, textY), Color.White, darkShadowForLightText: true);
-        }
-
-        private static void DrawPill(SpriteBatch b, Rectangle bounds, string text, Color bg, Color fg, float scale)
-        {
-            float effectiveScale = Math.Max(1f, scale);
             b.Draw(Game1.staminaRect, new Rectangle(bounds.X - 1, bounds.Y - 1, bounds.Width + 2, bounds.Height + 2), Color.Lerp(bg, Color.Black, 0.35f));
             b.Draw(Game1.staminaRect, bounds, bg);
-            Vector2 sz = Game1.smallFont.MeasureString(text) * effectiveScale;
-            int tx = (int)Math.Round(bounds.X + (bounds.Width - sz.X) / 2f);
-            int ty = (int)Math.Round(bounds.Y + (bounds.Height - sz.Y) / 2f);
-            DreamUiTheme.DrawCrispText(b, Game1.smallFont, text, new Vector2(tx, ty), fg, darkShadowForLightText: fg.R > 200 && fg.G > 200 && fg.B > 200);
+            DreamUiTheme.DrawCrispText(b, Game1.smallFont, text, textPos, fg, darkShadowForLightText: fg.R > 200 && fg.G > 200 && fg.B > 200);
         }
 
         public void ForceCleanupBeforeSave()
@@ -2133,7 +2609,10 @@ namespace ValleyDreams.Services
                     if (Game1.content.Load<xTile.Map>(c) != null)
                         return c;
                 }
-                catch { }
+                catch (Exception)
+                {
+                    _tourSkipCount++;
+                }
             }
 
             return isHouse ? "Maps\\FarmHouse" : "Maps\\Shed";
@@ -2222,7 +2701,10 @@ namespace ValleyDreams.Services
                     if (Game1.content.Load<xTile.Map>(candidate) != null)
                         return candidate;
                 }
-                catch { }
+                catch (Exception)
+                {
+                    _tourSkipCount++;
+                }
             }
 
             return "Maps\\Farm";
@@ -2306,7 +2788,10 @@ namespace ValleyDreams.Services
                         if (tourLoc.isTileOnMap(tile))
                             tourLoc.terrainFeatures[tile] = new Flooring(string.IsNullOrWhiteSpace(fl.WhichFloor) ? "0" : fl.WhichFloor);
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
             }
 
@@ -2326,7 +2811,10 @@ namespace ValleyDreams.Services
                         tree.seasonUpdate(onLoad: true);
                         tourLoc.terrainFeatures[tile] = tree;
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
             }
 
@@ -2346,7 +2834,10 @@ namespace ValleyDreams.Services
                             tourLoc.terrainFeatures[tile] = fruitTree;
                         }
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
             }
 
@@ -2374,7 +2865,10 @@ namespace ValleyDreams.Services
                         dirt.crop = crop;
                         tourLoc.terrainFeatures[tile] = dirt;
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
             }
 
@@ -2395,7 +2889,10 @@ namespace ValleyDreams.Services
                         grass.loadSprite();
                         tourLoc.terrainFeatures[tile] = grass;
                     }
-                    catch { }
+                    catch (Exception)
+                    {
+                        _tourSkipCount++;
+                    }
                 }
             }
 
@@ -2529,15 +3026,60 @@ namespace ValleyDreams.Services
 
             for (int i = Game1.locations.Count - 1; i >= 0; i--)
             {
-                string? name = Game1.locations[i]?.Name;
+                GameLocation? loc = Game1.locations[i];
+                string? name = loc?.Name;
                 if (name != null && name.StartsWith(TourLocationName, StringComparison.OrdinalIgnoreCase))
                 {
+                    RescueHorsesFromTourLocation(loc);
                     Game1.locations.RemoveAt(i);
                     removed++;
                 }
             }
 
             return removed;
+        }
+
+        // v1.3.2 (M2): never purge an ephemeral tour location with a player's Horse inside; return it safely to the real Farm.
+        private void RescueHorsesFromTourLocation(GameLocation? tourLoc)
+        {
+            if (tourLoc == null)
+                return;
+
+            Farm? farm = Game1.getFarm();
+            if (Game1.player != null && Game1.player.isRidingHorse() && Game1.player.mount != null && Game1.player.mount.currentLocation == tourLoc)
+                Game1.player.mount.dismount();
+
+            if (tourLoc.characters == null || tourLoc.characters.Count == 0)
+                return;
+
+            for (int i = tourLoc.characters.Count - 1; i >= 0; i--)
+            {
+                if (tourLoc.characters[i] is not Horse horse)
+                    continue;
+
+                tourLoc.characters.RemoveAt(i);
+                if (farm == null)
+                    continue;
+
+                Point targetTile = farm.GetMainFarmHouseEntry();
+                targetTile = new Point(targetTile.X + 2, targetTile.Y + 1);
+                foreach (Building b in farm.buildings)
+                {
+                    if (b is Stable stable && (stable.HorseId == horse.HorseId || stable.HorseId == Guid.Empty))
+                    {
+                        targetTile = new Point(stable.tileX.Value + 1, stable.tileY.Value + 1);
+                        break;
+                    }
+                }
+
+                horse.currentLocation = farm;
+                horse.Position = new Vector2(targetTile.X * Game1.tileSize, targetTile.Y * Game1.tileSize);
+                horse.Halt();
+                if (!farm.characters.Contains(horse))
+                    farm.characters.Add(horse);
+
+                _monitor.Log($"[ValleyDreams] Safely relocated horse '{horse.Name}' back to Farm at ({targetTile.X},{targetTile.Y}) before purging '{tourLoc.Name}'.", LogLevel.Info);
+            }
         }
 
         private static bool IsTargetingDoorTile(Vector2 playerTile, Vector2 cursorTile, Vector2 grabTile, Point doorTile)
@@ -2600,7 +3142,8 @@ namespace ValleyDreams.Services
 
             if (!_photoMode && Context.IsPlayerFree && Vector2.Distance(playerTile, new Vector2(ActiveReturnPostTile.X, ActiveReturnPostTile.Y)) <= 3.5f)
             {
-                DrawFloatingLabel(b, localPos + new Vector2(32f, -18f), _helper.Translation.Get("busstop.return.label"), depth + 0.01f);
+                EnsureFloatingLabelsCache();
+                DrawFloatingLabel(b, localPos + new Vector2(32f, -18f), _cachedReturnPostLabel, _cachedReturnPostLabelSize, depth + 0.01f);
             }
         }
 
@@ -2617,14 +3160,31 @@ namespace ValleyDreams.Services
 
             if (!_photoMode && Context.IsPlayerFree && Vector2.Distance(playerTile, new Vector2(ActiveHostSignTile.X, ActiveHostSignTile.Y)) <= 3.5f)
             {
-                DrawFloatingLabel(b, localPos + new Vector2(32f, -16f), _helper.Translation.Get("hostsign.label"), depth + 0.01f);
+                EnsureFloatingLabelsCache();
+                DrawFloatingLabel(b, localPos + new Vector2(32f, -16f), _cachedHostSignLabel, _cachedHostSignLabelSize, depth + 0.01f);
             }
         }
 
-        private static void DrawFloatingLabel(SpriteBatch b, Vector2 centerTop, string label, float depth)
+        private void EnsureFloatingLabelsCache()
+        {
+            LocalizedContentManager.LanguageCode lang = LocalizedContentManager.CurrentLanguageCode;
+            if (!string.IsNullOrEmpty(_cachedReturnPostLabel) && _floatingLabelLang == lang)
+                return;
+
+            _floatingLabelLang = lang;
+            _cachedHouseDoorLabel = _helper.Translation.Get("tour.interior.house_label").ToString();
+            _cachedHouseDoorLabelSize = Game1.smallFont.MeasureString(_cachedHouseDoorLabel);
+            _cachedShedDoorLabel = _helper.Translation.Get("tour.interior.shed_label").ToString();
+            _cachedShedDoorLabelSize = Game1.smallFont.MeasureString(_cachedShedDoorLabel);
+            _cachedReturnPostLabel = _helper.Translation.Get("busstop.return.label").ToString();
+            _cachedReturnPostLabelSize = Game1.smallFont.MeasureString(_cachedReturnPostLabel);
+            _cachedHostSignLabel = _helper.Translation.Get("hostsign.label").ToString();
+            _cachedHostSignLabelSize = Game1.smallFont.MeasureString(_cachedHostSignLabel);
+        }
+
+        private static void DrawFloatingLabel(SpriteBatch b, Vector2 centerTop, string label, Vector2 size, float depth)
         {
             SpriteFont font = Game1.smallFont;
-            Vector2 size = font.MeasureString(label);
             int padX = 12;
             int padY = 6;
             int boxW = (int)size.X + padX * 2;
@@ -2737,19 +3297,6 @@ namespace ValleyDreams.Services
                 Game1.playSound(primaryCue);
             else if (Game1.soundBank.Exists(fallbackCue))
                 Game1.playSound(fallbackCue);
-        }
-
-        private static string TrimTextToWidth(SpriteFont font, string text, int maxWidth)
-        {
-            if (maxWidth <= 20 || font.MeasureString(text).X <= maxWidth)
-                return text;
-
-            const string ellipsis = "...";
-            int len = text.Length;
-            while (len > 3 && font.MeasureString(text.Substring(0, len) + ellipsis).X > maxWidth)
-                len--;
-
-            return text.Substring(0, len) + ellipsis;
         }
 
         public void Dispose()

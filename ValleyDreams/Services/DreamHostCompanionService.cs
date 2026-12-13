@@ -59,6 +59,16 @@ namespace ValleyDreams.Services
         private ulong _bubbleExpireTick;
         private ulong _nextAmbientChatTick;
 
+        // v1.3.2 (B1): cached speech bubble wrapping & name tag measurement (zero parseText/Split/MeasureString per frame)
+        private string? _cachedBubbleText;
+        private string[] _cachedBubbleLines = Array.Empty<string>();
+        private int _cachedBubbleLineCount;
+        private int _cachedBubbleW;
+        private int _cachedBubbleH;
+        private int _cachedBubbleLineSpacing;
+        private string? _cachedNameTagText;
+        private Vector2 _cachedNameTagSize;
+
         public bool IsActive => _hostPuppet != null;
 
         public bool IsFollowing { get; private set; }
@@ -139,10 +149,10 @@ namespace ValleyDreams.Services
             if (_hostPuppet == null || Game1.player == null)
                 return;
 
-            _hostPuppet.currentLocation = newTourLocation;
-
+            // v1.3.2 (M3): only relocate the host companion when actively following; if waiting, keep it in its original location.
             if (IsFollowing)
             {
+                _hostPuppet.currentLocation = newTourLocation;
                 PlaceBehindPlayer(newTourLocation);
                 _currentSpeed = 0f;
                 _isWalking = false;
@@ -150,6 +160,13 @@ namespace ValleyDreams.Services
             }
             else
             {
+                // If the visitor re-entered the same ephemeral location name where the host was left waiting, rebind the fresh instance.
+                if (_hostPuppet.currentLocation != null &&
+                    string.Equals(_hostPuppet.currentLocation.Name, newTourLocation.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    _hostPuppet.currentLocation = newTourLocation;
+                }
+
                 ResetBreadcrumbs();
             }
         }
@@ -409,6 +426,10 @@ namespace ValleyDreams.Services
             _currentSpeed = 0f;
             _activeBubbleText = null;
             _bubbleExpireTick = 0;
+            _cachedBubbleText = null;
+            _cachedBubbleLines = Array.Empty<string>();
+            _cachedBubbleLineCount = 0;
+            _cachedNameTagText = null;
             IsFollowing = false;
             _isWalking = false;
             _lastAnimDirection = -1;
@@ -702,24 +723,33 @@ namespace ValleyDreams.Services
             };
         }
 
-        private static void DrawSpeechBubble(SpriteBatch b, Vector2 centerTop, string rawText, float alpha)
+        private void DrawSpeechBubble(SpriteBatch b, Vector2 centerTop, string rawText, float alpha)
         {
             if (alpha <= 0.02f)
                 return;
 
             const int maxTextW = 300;
-            string wrapped = Game1.parseText(rawText, Game1.smallFont, maxTextW);
-            string[] lines = wrapped.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
-            int lineCount = Math.Min(lines.Length, 4);
+            const int padX = 14;
+            const int padY = 10;
 
-            float maxLineW = 0f;
-            for (int i = 0; i < lineCount; i++)
-                maxLineW = Math.Max(maxLineW, Game1.smallFont.MeasureString(lines[i]).X);
+            if (!string.Equals(_cachedBubbleText, rawText, StringComparison.Ordinal))
+            {
+                _cachedBubbleText = rawText;
+                string wrapped = Game1.parseText(rawText, Game1.smallFont, maxTextW);
+                _cachedBubbleLines = wrapped.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+                _cachedBubbleLineCount = Math.Min(_cachedBubbleLines.Length, 4);
 
-            int padX = 14;
-            int padY = 10;
-            int w = Math.Clamp((int)Math.Ceiling(maxLineW) + padX * 2, 124, maxTextW + padX * 2);
-            int h = lineCount * Game1.smallFont.LineSpacing + padY * 2;
+                float maxLineW = 0f;
+                for (int i = 0; i < _cachedBubbleLineCount; i++)
+                    maxLineW = Math.Max(maxLineW, Game1.smallFont.MeasureString(_cachedBubbleLines[i]).X);
+
+                _cachedBubbleLineSpacing = Game1.smallFont.LineSpacing;
+                _cachedBubbleW = Math.Clamp((int)Math.Ceiling(maxLineW) + padX * 2, 124, maxTextW + padX * 2);
+                _cachedBubbleH = _cachedBubbleLineCount * _cachedBubbleLineSpacing + padY * 2;
+            }
+
+            int w = _cachedBubbleW;
+            int h = _cachedBubbleH;
             int x = (int)Math.Round(centerTop.X - w / 2f);
             int y = (int)Math.Round(centerTop.Y - h - 12);
 
@@ -739,22 +769,30 @@ namespace ValleyDreams.Services
             b.Draw(Game1.staminaRect, new Rectangle(tx - 3, ty + 6, 6, 3), DreamUiTheme.WoodBorder * (0.94f * alpha));
             b.Draw(Game1.staminaRect, new Rectangle(tx - 1, ty + 6, 2, 2), DreamUiTheme.CardCream * (0.98f * alpha));
 
-            DreamUiTheme.DrawWrappedText(
-                b,
-                Game1.smallFont,
-                rawText,
-                new Rectangle(x + padX, y + padY, w - padX * 2, h - padY * 2 + 4),
-                DreamUiTheme.InkPrimary * alpha,
-                maxLines: 4,
-                scale: 1f);
+            Color textColor = DreamUiTheme.InkPrimary * alpha;
+            for (int i = 0; i < _cachedBubbleLineCount; i++)
+            {
+                DreamUiTheme.DrawCrispText(
+                    b,
+                    Game1.smallFont,
+                    _cachedBubbleLines[i],
+                    new Vector2(x + padX, y + padY + i * _cachedBubbleLineSpacing),
+                    textColor);
+            }
         }
 
-        private static void DrawNameTag(SpriteBatch b, Vector2 centerTop, string name)
+        private void DrawNameTag(SpriteBatch b, Vector2 centerTop, string name)
         {
             if (string.IsNullOrWhiteSpace(name))
                 return;
 
-            Vector2 sz = Game1.smallFont.MeasureString(name);
+            if (!string.Equals(_cachedNameTagText, name, StringComparison.Ordinal))
+            {
+                _cachedNameTagText = name;
+                _cachedNameTagSize = Game1.smallFont.MeasureString(name);
+            }
+
+            Vector2 sz = _cachedNameTagSize;
             int padX = 12;
             int padY = 6;
             int w = (int)Math.Ceiling(sz.X) + padX * 2;

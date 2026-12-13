@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using StardewValley;
@@ -36,6 +37,8 @@ namespace ValleyDreams.UI
         public static readonly Color AmberGold = new(0xC8, 0x84, 0x1E);
         public static readonly Color InkPrimary = new(0x2A, 0x16, 0x0B);
         public static readonly Color InkSecondary = new(0x5A, 0x3C, 0x26);
+        /// <summary>v1.3.1: neutral pill for unknown data (farm map not recorded / cloud stub not downloaded).</summary>
+        public static readonly Color NeutralGray = new(0x7D, 0x77, 0x6E);
 
         public static int MeasureButtonWidth(SpriteFont font, string label, bool hasIcon, int height = 38, int horizontalPad = 24)
         {
@@ -355,20 +358,55 @@ namespace ValleyDreams.UI
             }
         }
 
+        // v1.3.2 (B12): bounded O(1) cache + binary search for TrimEllipsis
+        private const int TrimCacheMaxEntries = 256;
+        private static readonly Dictionary<(SpriteFont Font, string Text, int Width), string> TrimCache = new();
+
         public static string TrimEllipsis(SpriteFont font, string? text, float maxWidth)
         {
             if (string.IsNullOrWhiteSpace(text))
                 return string.Empty;
 
-            if (maxWidth <= 18f || font.MeasureString(text).X <= maxWidth)
+            if (maxWidth <= 18f)
                 return text;
 
-            const string ellipsis = "...";
-            int len = text.Length;
-            while (len > 1 && font.MeasureString(text.Substring(0, len) + ellipsis).X > maxWidth)
-                len--;
+            int quantizedWidth = (int)MathF.Floor(maxWidth);
+            var key = (font, text, quantizedWidth);
+            if (TrimCache.TryGetValue(key, out string? cached))
+                return cached;
 
-            return len <= 1 ? ellipsis : text.Substring(0, len).TrimEnd() + ellipsis;
+            string result;
+            if (font.MeasureString(text).X <= maxWidth)
+            {
+                result = text;
+            }
+            else
+            {
+                const string ellipsis = "...";
+                int lo = 1;
+                int hi = text.Length;
+                int best = 1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (font.MeasureString(text.Substring(0, mid) + ellipsis).X <= maxWidth)
+                    {
+                        best = mid;
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid - 1;
+                    }
+                }
+
+                result = best <= 1 ? ellipsis : text.Substring(0, best).TrimEnd() + ellipsis;
+            }
+
+            if (TrimCache.Count >= TrimCacheMaxEntries)
+                TrimCache.Clear();
+            TrimCache[key] = result;
+            return result;
         }
 
         private static (Color Bg, Color Fg, Color Border) ResolveButtonColors(ButtonStyle style, bool isSelected, bool isDisabled)

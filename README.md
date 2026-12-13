@@ -1,6 +1,45 @@
-# Valley Dreams (v1.2.0)
+# Valley Dreams (v1.3.3)
 
-Visit other players' Stardew Valley farms and interiors via shareable **Dream Codes (`VD-XXXX-XXXX`)**, customize postcard-style **Dream Cards**, choose custom farm music, walk alongside ephemeral **Host Companions**, and decorate at pixel precision with **Free Decor Mode (`F7`)** — without ever modifying or risking your save file.
+Visit other players' Stardew Valley farms and interiors via shareable **Dream Codes (`VD-XXXX-XXXX`)**, customize postcard-style **Dream Cards**, choose custom farm music, walk alongside ephemeral **Host Companions**, and decorate at pixel precision with **Free Decor Mode (`F7`)**. Rebuild a farm you love with a legit **Ghost Blueprint (`F6`)**, or apply it to your own farm with the **Safe Farm Copy**, protected by an automatic backup and one-click **Undo Copy**.
+
+## What's new in v1.3.3
+
+- **Sealed Cellar Stairs Collision in Tours:** After stripping cellar warps inside ephemeral Dream houses, the stair opening (`(x, y)` and `(x, y + 1)`) is now sealed both on the map (`Passable = "F"`) and in `EphemeralDreamInterior.isCollidingPosition`, preventing visitors from walking past the bottom step into the black void and displaying the localized *"The cellar is closed during Dream Tours."* notice (~4 s cooldown).
+- **Missing Mod Wallpaper & Floor Filtering:** Validates custom wallpaper/floor set IDs against `Data/AdditionalWallpaperFlooring` before applying them in Dream Tours and Safe Farm Copy, keeping clean vanilla walls/floors and eliminating duplicate `[game]` missing-tilesheet errors in the SMAPI log.
+
+## What's new in v1.3.2
+
+- **Co-op & Tour Hardening:**
+  - Dream Tours are safely restricted to the Host in multiplayer co-op (with a clear localized HUD notice; Ghost Blueprints continue working for farmhands).
+  - Automatic return to `BusStop` at 1:50 AM (`2550`) prevents 2:00 AM pass-outs inside ephemeral tour locations.
+  - Dismounts cleanly before entering a tour and relocates any horse back to `Farm` before purging ephemeral tour maps.
+  - Waiting Host Companions stay on their original location when the visitor enters an interior instead of teleporting inside.
+  - Replaced all silent empty `catch` blocks in tour building with a single summarized Trace counter.
+- **Safe Farm Copy, Terraforming & Ghost Blueprint Precision:**
+  - Co-op terraforming synchronization: applied or cleared terrain patches sync automatically from Host to connected Farmhands via SMAPI multiplayer messages.
+  - Surgical terrain restore: clearing or rolling back terrain restores only the patched `(X, Y)` tiles from a temporary base map instead of destructive full `reloadMap()`.
+  - Safe-zone protection around the FarmHouse door, mailbox, building doors, warps, and players so copied fences/objects/trees never trap you.
+  - `Stable` is now protected from demolition, and functional buildings holding items (`Mill`, `JunimoHut`) are preserved.
+  - Animated vanilla water tiles stay animated in copied terrain, and non-water tiles preserve proper ground footstep types instead of forcing grass.
+  - Ghost Blueprint now counts upgraded buildings (`Big`/`Deluxe Coop`, `Big`/`Deluxe Barn`, `Big Shed`), filters FarmHouse wallpaper/floor materials to unlocked rooms, and matches Sheds in the exact same deterministic order as the applier.
+  - Atomic data store warns and shows a HUD notice if a corrupted file falls back to `.bak`.
+- **Network, 60 FPS Draw Performance & Responsive UI Polish:**
+  - In-flight reaction lock prevents double-click duplicate requests on Hearts and Weekly Votes; HTTP `403` preserves local `Cache/`; thread-safe upload cooldown timestamp; Surprise Me never opens an empty cloud stub; deletion always reloads the catalog in `finally`.
+  - Precomputed layout, text wrapping, and measurements outside `draw()` across the Album detail modal, Designer tab (zero state mutation during draw), Tour HUD bar, Host speech bubbles, Free Decor F7 HUD, Palette, and Inspector menus, plus binary-search cached `TrimEllipsis`.
+  - HiDPI/UI-scale backdrop fix (`Game1.uiViewport`), music preview restore when exiting from the copy modal, narrow-screen (< 850 px / Android) F7 HUD clamp, compact Album header (< 900 px) with zero overlap, and auto-sized pixel icon cache.
+
+## Highlights from v1.3.0 / v1.3.1
+
+- **Safe Farm Copy (Host only):**
+  - Open any Dream Card in the Album and press **Apply / Blueprint**. Pick the layers to copy (Paths and Floors, Decor and Fences, F7 Decor, Trees and Grass, Buildings, House Interior, Shed Interiors, Terraforming; Endgame buildings such as Obelisks and the Gold Clock are off by default).
+  - Same map type: full copy. Different map type: interiors only (House and Sheds), clearly marked with a green or amber pill.
+  - A safety panel lists every mod the design needs (`[OK]` / `[Missing]`, with **Copy Missing Mods** to clipboard). Missing mod items are skipped safely, never placed as broken items.
+  - Buildings with animals are never demolished; machines in progress, garden pots with crops, beds and quest items stay untouched.
+  - Optional gold cost (GMCM `CopyUseGoldCost`, off by default) and a 2-step confirmation.
+- **Moving Chests:** every item removed from your farm (and the contents of displaced chests and machines) goes into gold **Moving Chests** near the porch; overflow goes to the Lost and Found. Zero item loss.
+- **Rollback / Undo Copy:** an automatic backup is written before any change (the copy aborts if the backup fails). The Album shows **Undo Copy** with a 2-step confirmation to restore your farm as it was.
+- **Ghost Blueprint (Legit, host and farmhands):** projects the design as a see-through overlay on your farm, house and sheds without touching your save or giving items. Tracks placed pieces live, counts what you carry, shows a materials list with 8 tabs, and can be toggled with `F6` (configurable), with adjustable opacity and an optional HUD bar.
+- **Album upgrades:** farm type pill on every card (green when it matches your map), **Copyable** / **Visit only** pill, **My Map** filter, **Blueprint Active** shortcut, and a **Allow copying my design** checkbox in My Card (creators decide whether their farm can be copied).
 
 ## Features
 
@@ -32,7 +71,7 @@ Visit other players' Stardew Valley farms and interiors via shareable **Dream Co
 ## Installation
 
 1. Install SMAPI `4.0.0+`.
-2. Download the latest release zip (`ValleyDreams-1.2.0.zip`).
+2. Download the latest release zip (`ValleyDreams-1.3.3.zip`).
 3. Extract the `ValleyDreams/` folder into your `Stardew Valley/Mods/` directory.
 4. Launch the game via SMAPI and visit the Valley Dreams mailbox in `BusStop` (tile `(26, 22)`).
 
@@ -56,6 +95,8 @@ Visit other players' Stardew Valley farms and interiors via shareable **Dream Co
 - `dreams_leave` — Leave the current tour immediately and purge all ephemeral maps.
 - `dreams_decor` / `dreams_decor_clear` — Toggle Free Decor Mode or clear Free Decor from the current editable map.
 - `dreams_cloud_health` / `dreams_reload` / `dreams_status` — Diagnostics and live catalog reload.
+- `dreams_copy_precheck <VD-XXXX-XXXX>` / `dreams_copy_apply <VD-XXXX-XXXX>` / `dreams_copy_rollback` — Safe Farm Copy precheck, apply and undo (host only).
+- `dreams_blueprint_set <VD-XXXX-XXXX>` / `dreams_blueprint_toggle` / `dreams_blueprint_materials` / `dreams_blueprint_clear` — Ghost Blueprint controls.
 
 ## License
 

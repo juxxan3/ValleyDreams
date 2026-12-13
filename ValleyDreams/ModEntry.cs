@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
@@ -26,6 +27,13 @@ namespace ValleyDreams
         private DreamSubmissionClient _submissionClient = null!;
         private DreamDeletionService _deletionService = null!;
         private BusStopTourPostService _busStopPost = null!;
+        private DreamAtomicDataStore _dataStore = null!;
+        private DreamFarmCopyPrecheckService _copyPrecheck = null!;
+        private DreamFarmRollbackService _copyRollback = null!;
+        private DreamFarmApplierService _copyApplier = null!;
+        private DreamBlueprintService _blueprint = null!;
+        private DreamBlueprintRenderer _blueprintRenderer = null!;
+        private bool _terrainReapplyPending;
 
         private PendingFarmSubmit? _pendingFarmSubmit;
 
@@ -81,18 +89,52 @@ namespace ValleyDreams
             _deletionService = new DreamDeletionService(helper, Monitor, _catalog, _tourManager, _submissionClient);
             _busStopPost = new BusStopTourPostService(helper, () => _config, OpenAlbumMenu);
 
+            // v1.3.0 Safe Farm Copy engine (all custom data in data/, atomic .tmp + .bak, zero save XML edits)
+            _dataStore = new DreamAtomicDataStore(helper, Monitor);
+            _copyPrecheck = new DreamFarmCopyPrecheckService(helper, Monitor);
+            _copyRollback = new DreamFarmRollbackService(helper, Monitor, _dataStore, _exporter, _freeDecorService);
+            _copyApplier = new DreamFarmApplierService(
+                helper,
+                Monitor,
+                () => _config,
+                _dataStore,
+                _copyPrecheck,
+                _copyRollback,
+                _freeDecorService,
+                () => _tourManager.IsInTour);
+            _copyRollback.AttachApplier(_copyApplier);
+
+            // v1.3.0 Part 2 Ghost Blueprint (read-only visual guide, host and farmhands, data/blueprint_SAVE.json)
+            _blueprint = new DreamBlueprintService(helper, Monitor, () => _config, _dataStore, _copyPrecheck, _freeDecorService);
+            _blueprintRenderer = new DreamBlueprintRenderer(helper, _blueprint, _freeDecorService, _tourManager, () => _config, OpenBlueprintMaterialsMenu);
+            _freeDecorService.PlacementsChanged += _blueprint.MarkDirty;
+
             helper.Events.GameLoop.GameLaunched += OnGameLaunched;
             helper.Events.GameLoop.SaveLoaded += OnSaveLoaded;
+            helper.Events.GameLoop.DayStarted += OnDayStarted;
+            helper.Events.Content.AssetReady += OnAssetReady;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.GameLoop.Saving += OnSaving;
             helper.Events.GameLoop.DayEnding += OnDayEnding;
             helper.Events.GameLoop.ReturnedToTitle += OnReturnedToTitle;
+            helper.Events.Multiplayer.PeerConnected += OnPeerConnected;
+            helper.Events.Multiplayer.ModMessageReceived += OnModMessageReceived;
 
             helper.Events.Player.Warped += OnWarped;
             helper.Events.Input.ButtonPressed += OnButtonPressed;
             helper.Events.Display.RenderedStep += OnRenderedStep;
             helper.Events.Display.RenderedWorld += OnRenderedWorld;
             helper.Events.Display.RenderedHud += OnRenderedHud;
+
+            helper.Events.World.ObjectListChanged += (_, e) => MarkBlueprintDirty(e.Location);
+            helper.Events.World.TerrainFeatureListChanged += (_, e) => MarkBlueprintDirty(e.Location);
+            helper.Events.World.FurnitureListChanged += (_, e) => MarkBlueprintDirty(e.Location);
+            helper.Events.World.BuildingListChanged += (_, e) => MarkBlueprintDirty(e.Location);
+            helper.Events.Player.InventoryChanged += (_, e) =>
+            {
+                if (e.IsLocalPlayer)
+                    _blueprint.MarkDirty();
+            };
 
             RegisterConsoleCommands(helper);
         }
@@ -111,11 +153,88 @@ namespace ValleyDreams
             _catalog.SyncActiveSaveDreamCode();
             _freeDecorService.LoadForCurrentSave();
             _tourManager.ForceCleanupBeforeSave();
+            ReapplyCopiedTerrain("save loaded");
+            // v1.3.2 (M4): when a Farmhand finishes loading into a co-op session, ask the Host for any active terrain patches.
+            if (Context.IsMultiplayer && !Context.IsMainPlayer)
+            {
+                Helper.Multiplayer.SendMessage(
+                    true,
+                    DreamTerrainBridgeService.CoopTerrainRequestMessageType,
+                    modIDs: new[] { ModManifest.UniqueID },
+                    playerIDs: new[] { Game1.MasterPlayer.UniqueMultiplayerID });
+            }
+            _blueprint.LoadForCurrentSave();
+        }
+
+        private void OnPeerConnected(object? sender, PeerConnectedEventArgs e)
+        {
+            if (Context.IsWorldReady && Context.IsMainPlayer)
+                _copyApplier.BroadcastTerrainStateToPeers(new[] { e.Peer.PlayerID }, sendClearIfNone: false);
+        }
+
+        private void OnModMessageReceived(object? sender, ModMessageReceivedEventArgs e)
+        {
+            if (!string.Equals(e.FromModID, ModManifest.UniqueID, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (string.Equals(e.Type, DreamTerrainBridgeService.CoopTerrainMessageType, StringComparison.Ordinal))
+            {
+                _copyApplier.HandleCoopTerrainMessage(e.ReadAs<CoopTerrainSyncMessage>());
+            }
+            else if (string.Equals(e.Type, DreamTerrainBridgeService.CoopTerrainRequestMessageType, StringComparison.Ordinal) &&
+                     Context.IsWorldReady && Context.IsMainPlayer)
+            {
+                _copyApplier.BroadcastTerrainStateToPeers(new[] { e.FromPlayerID }, sendClearIfNone: false);
+            }
+        }
+
+        private void OnDayStarted(object? sender, DayStartedEventArgs e)
+        {
+            ReapplyCopiedTerrain("day started");
+            if (_blueprint.IsActive)
+                _blueprint.RebuildForCurrentLocation();
+        }
+
+        private void MarkBlueprintDirty(GameLocation? location)
+        {
+            // Farm, FarmHouse/Cabin and Shed interiors are all the blueprint can target
+            if (location is Farm || location is StardewValley.Locations.DecoratableLocation)
+                _blueprint.MarkDirty();
+        }
+
+        private void OpenBlueprintMaterialsMenu()
+        {
+            if (!Context.IsWorldReady || !_blueprint.IsActive)
+                return;
+
+            _blueprint.RebuildForCurrentLocation();
+            Game1.activeClickableMenu = new BlueprintMaterialsMenu(Helper, Monitor, _blueprint, _blueprintRenderer);
+        }
+
+        private void OnAssetReady(object? sender, AssetReadyEventArgs e)
+        {
+            // Another mod (or SMAPI propagation) reloaded the farm map: re-apply copied terrain on the next tick
+            if (!Context.IsWorldReady || Game1.getFarm() is not Farm farm || string.IsNullOrWhiteSpace(farm.mapPath?.Value))
+                return;
+
+            if (e.NameWithoutLocale.IsEquivalentTo(farm.mapPath.Value))
+                _terrainReapplyPending = true;
+        }
+
+        private void ReapplyCopiedTerrain(string reason)
+        {
+            _terrainReapplyPending = false;
+            int applied = _copyApplier.ReapplyPersistedTerrain();
+            if (applied > 0)
+                Monitor.Log($"[ValleyDreams] Re-applied {applied} copied terrain patch(es) from data/ ({reason}).", LogLevel.Trace);
         }
 
         private void OnUpdateTicked(object? sender, UpdateTickedEventArgs e)
         {
             CurrentTick++;
+            if (_terrainReapplyPending && Context.IsWorldReady)
+                ReapplyCopiedTerrain("farm map reloaded");
+            _blueprint.OnUpdateTicked();
             _tourManager.OnUpdateTicked();
             _exporter.ProcessPendingScreenshots();
             _submissionClient.ProcessPendingToasts();
@@ -164,12 +283,20 @@ namespace ValleyDreams
             _pendingFarmSubmit = null;
             _freeDecorService.UnloadOnTitle();
             _tourManager.ForceCleanupBeforeSave();
+            _copyApplier.ClearClientCoopTerrainCache();
+            _blueprint.ClearMemory();
         }
 
         private void OnWarped(object? sender, WarpedEventArgs e)
         {
+            // v1.3.2 (B3): guard explicitly for local player before notifying tour and visual services.
+            if (!e.IsLocalPlayer)
+                return;
+
             _tourManager.OnWarped(e);
             _freeDecorService.OnWarped(e);
+            if (_blueprint.IsActive)
+                _blueprint.RebuildForCurrentLocation();
 
             if (_pendingFarmSubmit != null && e.NewLocation is Farm)
             {
@@ -196,6 +323,19 @@ namespace ValleyDreams
                 _freeDecorService.ToggleMode();
                 return;
             }
+
+            if (Context.IsPlayerFree && _config.ToggleBlueprintKey != SButton.None && e.Button == _config.ToggleBlueprintKey && _blueprint.IsActive)
+            {
+                Helper.Input.Suppress(e.Button);
+                bool visible = _blueprint.ToggleVisibility();
+                Game1.playSound("smallSelect");
+                Game1.addHUDMessage(new HUDMessage(Helper.Translation.Get(visible ? "blueprint.msg.shown" : "blueprint.msg.hidden"), HUDMessage.newQuest_type));
+                return;
+            }
+
+            // Ghost Blueprint HUD bar taps (sits below the F7 bar, so both never overlap)
+            if (_blueprintRenderer.OnButtonPressed(e))
+                return;
 
             if (_freeDecorService.IsActive)
             {
@@ -232,6 +372,7 @@ namespace ValleyDreams
         private void OnRenderedWorld(object? sender, RenderedWorldEventArgs e)
         {
             _busStopPost.OnRenderedWorld(e.SpriteBatch);
+            _blueprintRenderer.OnRenderedWorld(e.SpriteBatch);
             _tourManager.OnRenderedWorld(e.SpriteBatch);
             _freeDecorRenderer.OnRenderedWorld(e.SpriteBatch);
             if (_tourManager.IsInAnyTourLocation)
@@ -242,6 +383,7 @@ namespace ValleyDreams
         {
             _tourManager.OnRenderedHud(e.SpriteBatch);
             _freeDecorService.OnRenderedHud(e.SpriteBatch);
+            _blueprintRenderer.OnRenderedHud(e.SpriteBatch);
         }
 
         private void OpenAlbumMenu()
@@ -260,7 +402,27 @@ namespace ValleyDreams
                 _deletionService,
                 _config,
                 WarpToFarmAndAutoSubmit,
-                () => _freeDecorService.ToggleMode());
+                () => _freeDecorService.ToggleMode(),
+                initialTab: 0,
+                copyUi: BuildCopyUiContext());
+        }
+
+        /// <summary>v1.3.0 Part 3: services the album and the Copy / Blueprint modal share.</summary>
+        private FarmCopyUiContext BuildCopyUiContext()
+        {
+            return new FarmCopyUiContext
+            {
+                Helper = Helper,
+                Monitor = Monitor,
+                GetConfig = () => _config,
+                Precheck = _copyPrecheck,
+                Applier = _copyApplier,
+                Rollback = _copyRollback,
+                Blueprint = _blueprint,
+                Tour = _tourManager,
+                FreeDecor = _freeDecorService,
+                OpenMaterialsMenu = OpenBlueprintMaterialsMenu
+            };
         }
 
         private void WarpToFarmAndAutoSubmit(
@@ -403,6 +565,53 @@ namespace ValleyDreams
                 min: 5,
                 max: 100,
                 interval: 5);
+
+            gmcm.AddSectionTitle(
+                mod: ModManifest,
+                text: () => Helper.Translation.Get("gmcm.section.copy"));
+
+            gmcm.AddBoolOption(
+                mod: ModManifest,
+                getValue: () => _config.DefaultAllowFarmCopy,
+                setValue: value => _config.DefaultAllowFarmCopy = value,
+                name: () => Helper.Translation.Get("gmcm.default_allow_copy.name"),
+                tooltip: () => Helper.Translation.Get("gmcm.default_allow_copy.tooltip"));
+
+            gmcm.AddBoolOption(
+                mod: ModManifest,
+                getValue: () => _config.CopyUseGoldCost,
+                setValue: value => _config.CopyUseGoldCost = value,
+                name: () => Helper.Translation.Get("gmcm.copy_gold_cost.name"),
+                tooltip: () => Helper.Translation.Get("gmcm.copy_gold_cost.tooltip"));
+
+            gmcm.AddSectionTitle(
+                mod: ModManifest,
+                text: () => Helper.Translation.Get("gmcm.section.blueprint"));
+
+            gmcm.AddKeybind(
+                mod: ModManifest,
+                getValue: () => _config.ToggleBlueprintKey,
+                setValue: value => _config.ToggleBlueprintKey = value,
+                name: () => Helper.Translation.Get("gmcm.blueprint_key.name"),
+                tooltip: () => Helper.Translation.Get("gmcm.blueprint_key.tooltip"));
+
+            gmcm.AddNumberOption(
+                mod: ModManifest,
+                getValue: () => _config.BlueprintOpacity,
+                setValue: value => _config.BlueprintOpacity = Math.Clamp(value, 0.25f, 0.85f),
+                name: () => Helper.Translation.Get("gmcm.blueprint_opacity.name"),
+                tooltip: () => Helper.Translation.Get("gmcm.blueprint_opacity.tooltip"),
+                min: 0.25f,
+                max: 0.85f,
+                interval: 0.05f,
+                formatValue: value => ((int)Math.Round(value * 100f)).ToString() + "%");
+
+            gmcm.AddBoolOption(
+                mod: ModManifest,
+                getValue: () => _config.ShowBlueprintHudBar,
+                setValue: value => _config.ShowBlueprintHudBar = value,
+                name: () => Helper.Translation.Get("gmcm.blueprint_hud.name"),
+                tooltip: () => Helper.Translation.Get("gmcm.blueprint_hud.tooltip"));
         }
 
         private void RegisterConsoleCommands(IModHelper helper)
@@ -466,6 +675,297 @@ namespace ValleyDreams
                 "dreams_status",
                 "Prints Valley Dreams diagnostics (loaded farms, owned farms, Dream Codes, music, host companion, FreeDecor, tour state).",
                 HandleStatusCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_copy_precheck",
+                "Safe Farm Copy analysis: farm type, installed vs missing mods, protected animal buildings, chests to evacuate and top 10 materials. Usage: dreams_copy_precheck <VD-XXXX-XXXX> [interiors_only]",
+                HandleCopyPrecheckCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_copy_apply",
+                "Runs a Safe Direct Copy of a Dream Farm onto your real farm (host only, rollback saved first, Moving Chests for your items). Usage: dreams_copy_apply <VD-XXXX-XXXX> [interiors_only]",
+                HandleCopyApplyCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_copy_rollback",
+                "Restores your farm exactly as it was before the last Safe Farm Copy (single use, Moving Chest items are kept).",
+                HandleCopyRollbackCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_copy_clear_terrain",
+                "Removes copied terrain (data/applied_terrain_SAVE.json) and reloads the vanilla farm map.",
+                HandleCopyClearTerrainCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_blueprint_set",
+                "Activates the Ghost Blueprint (read-only visual guide) of a Dream Farm on your farm. Usage: dreams_blueprint_set <VD-XXXX-XXXX>",
+                HandleBlueprintSetCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_blueprint_toggle",
+                "Shows or hides the active Ghost Blueprint (same as the F6 key).",
+                HandleBlueprintToggleCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_blueprint_materials",
+                "Opens the Ghost Blueprint materials and progress menu and prints pending materials.",
+                HandleBlueprintMaterialsCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_blueprint_clear",
+                "Removes the active Ghost Blueprint and deletes data/blueprint_SAVE.json.",
+                HandleBlueprintClearCommand);
+        }
+
+        private void HandleBlueprintSetCommand(string command, string[] args)
+        {
+            if (!Context.IsWorldReady)
+            {
+                Monitor.Log("Load a save first before activating a Ghost Blueprint.", LogLevel.Warn);
+                return;
+            }
+
+            if (args.Length == 0)
+            {
+                Monitor.Log("Usage: dreams_blueprint_set <VD-XXXX-XXXX>", LogLevel.Warn);
+                return;
+            }
+
+            ResolveDreamForCopy(args, entry =>
+            {
+                if (entry?.Snapshot == null)
+                {
+                    Monitor.Log($"[ValleyDreams] No Dream Farm found for '{string.Join(" ", args)}'.", LogLevel.Warn);
+                    return;
+                }
+
+                bool ok = _blueprint.ActivateBlueprint(
+                    entry.Snapshot,
+                    out string message,
+                    requesterOwnsDream: entry.IsOwnedByPlayer || entry.IsLocalExport,
+                    sourcePath: entry.SourceLabel + "/" + System.IO.Path.GetFileName((entry.FolderPath ?? string.Empty).TrimEnd('/', '\\')));
+                Monitor.Log($"[ValleyDreams] {message}", ok ? LogLevel.Info : LogLevel.Warn);
+                Game1.addHUDMessage(new HUDMessage(message, ok ? HUDMessage.newQuest_type : HUDMessage.error_type));
+                if (ok)
+                    LogBlueprintSummary();
+            });
+        }
+
+        private void HandleBlueprintToggleCommand(string command, string[] args)
+        {
+            if (!_blueprint.IsActive)
+            {
+                Monitor.Log("[ValleyDreams] No Ghost Blueprint is active. Use dreams_blueprint_set <VD-XXXX-XXXX>.", LogLevel.Warn);
+                return;
+            }
+
+            bool visible = _blueprint.ToggleVisibility();
+            Monitor.Log($"[ValleyDreams] Ghost Blueprint {(visible ? "shown" : "hidden")}.", LogLevel.Info);
+        }
+
+        private void HandleBlueprintMaterialsCommand(string command, string[] args)
+        {
+            if (!Context.IsWorldReady || !_blueprint.IsActive)
+            {
+                Monitor.Log("[ValleyDreams] No Ghost Blueprint is active. Use dreams_blueprint_set <VD-XXXX-XXXX>.", LogLevel.Warn);
+                return;
+            }
+
+            _blueprint.RebuildForCurrentLocation();
+            LogBlueprintSummary();
+            OpenBlueprintMaterialsMenu();
+        }
+
+        private void HandleBlueprintClearCommand(string command, string[] args)
+        {
+            if (!_blueprint.IsActive && !Context.IsWorldReady)
+            {
+                Monitor.Log("[ValleyDreams] Load a save first.", LogLevel.Warn);
+                return;
+            }
+
+            _blueprint.ClearBlueprint();
+            Monitor.Log("[ValleyDreams] Ghost Blueprint cleared (data/blueprint_SAVE.json deleted).", LogLevel.Info);
+        }
+
+        private void LogBlueprintSummary()
+        {
+            BlueprintProgressSummary s = _blueprint.Summary;
+            Monitor.Log($"=== Ghost Blueprint {_blueprint.DreamCode} '{_blueprint.FarmName}' ({(_blueprint.SameFarmType ? "same map" : "interiors only")}) ===", LogLevel.Info);
+            Monitor.Log($"Progress   : {s.PlacedItems}/{s.TotalItems} ({s.CompletionPercent:0.#}%), missing mod items={s.MissingModItems}", LogLevel.Info);
+            Monitor.Log($"Buildings {s.BuildingsPlaced}/{s.BuildingsTotal} - Flooring {s.FlooringPlaced}/{s.FlooringTotal} - Decor {s.DecorPlaced}/{s.DecorTotal} - Trees {s.TreesPlaced}/{s.TreesTotal} - FreeDecor {s.FreeDecorPlaced}/{s.FreeDecorTotal} - Interiors {s.InteriorsPlaced}/{s.InteriorsTotal}", LogLevel.Info);
+
+            int shown = 0;
+            foreach (MaterialRequirementEntry m in s.Materials)
+            {
+                if (m.PendingCount <= 0)
+                    continue;
+
+                Monitor.Log($"  [{m.Category}] {m.DisplayName} ({m.QualifiedItemId}) placed {m.PlacedCount}/{m.RequiredCount}, in backpack {m.InInventoryCount}{(m.IsMissingModItem ? " MISSING-MOD " + m.SourceModId : string.Empty)}", LogLevel.Info);
+                if (++shown >= 25)
+                {
+                    Monitor.Log("  ... (open the menu for the full list)", LogLevel.Info);
+                    break;
+                }
+            }
+
+            if (shown == 0)
+                Monitor.Log("  All pieces placed. Blueprint complete!", LogLevel.Info);
+        }
+
+        private void ResolveDreamForCopy(string[] args, Action<DreamCatalogEntry?> onResolved)
+        {
+            string raw = string.Join("", args.Where(a => !string.Equals(a, "interiors_only", StringComparison.OrdinalIgnoreCase))).Trim();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                onResolved(null);
+                return;
+            }
+
+            DreamCatalogEntry? entry = _catalog.FindByDreamCode(raw);
+            if (entry != null && !entry.IsCloudStub)
+            {
+                onResolved(entry);
+                return;
+            }
+
+            // Network only because the player typed this command (opt-in): never automatic
+            if (DreamCardProfile.LooksLikeDreamCode(raw) && _submissionClient.IsCloudOnlineEnabled)
+            {
+                string norm = DreamCardProfile.NormalizeDreamCode(raw);
+                Monitor.Log($"[ValleyDreams] '{norm}' not cached locally; downloading from Cloudflare...", LogLevel.Info);
+                _submissionClient.FetchDreamByCodeAsync(norm, result =>
+                {
+                    if (!result.Success)
+                        Monitor.Log($"[ValleyDreams] {result.Message}", LogLevel.Warn);
+                    onResolved(result.Success ? result.Entry : null);
+                });
+                return;
+            }
+
+            onResolved(null);
+        }
+
+        private static FarmCopyOptions ParseCopyOptions(string[] args)
+        {
+            bool interiorsOnly = args.Any(a => string.Equals(a, "interiors_only", StringComparison.OrdinalIgnoreCase));
+            return interiorsOnly ? FarmCopyOptions.InteriorsOnly() : new FarmCopyOptions();
+        }
+
+        private void HandleCopyPrecheckCommand(string command, string[] args)
+        {
+            if (!Context.IsWorldReady)
+            {
+                Monitor.Log("Load a save first before running a copy precheck.", LogLevel.Warn);
+                return;
+            }
+
+            if (args.Length == 0)
+            {
+                Monitor.Log("Usage: dreams_copy_precheck <VD-XXXX-XXXX> [interiors_only]", LogLevel.Warn);
+                return;
+            }
+
+            FarmCopyOptions options = ParseCopyOptions(args);
+            ResolveDreamForCopy(args, entry =>
+            {
+                if (entry?.Snapshot == null)
+                {
+                    Monitor.Log($"[ValleyDreams] No Dream Farm found for '{string.Join(" ", args)}'.", LogLevel.Warn);
+                    return;
+                }
+
+                FarmCopyPrecheckReport r = _copyPrecheck.Analyze(entry.Snapshot, options, entry.IsOwnedByPlayer || entry.IsLocalExport);
+                Monitor.Log($"=== Safe Farm Copy Precheck: {r.DreamCode} '{r.FarmName}' ===", LogLevel.Info);
+                Monitor.Log($"Creator allows copy : {r.CreatorAllowsCopy}", LogLevel.Info);
+                Monitor.Log($"Host player         : {r.IsHostPlayer}", LogLevel.Info);
+                Monitor.Log($"Farm type           : source={r.SourceFarmType} target={r.TargetFarmType} same={r.SameFarmType}", LogLevel.Info);
+                Monitor.Log($"Can copy            : exterior={r.CanCopyExterior} interiors={r.CanCopyInteriors} canApply={r.CanApply}", LogLevel.Info);
+                Monitor.Log($"Protected           : animalBuildings={r.ExistingAnimalsBuildingsCount} chestsOrMachines={r.ProtectedChestsOrMachinesCount}", LogLevel.Info);
+                Monitor.Log($"Missing mod items   : {r.MissingModItemCount}", LogLevel.Info);
+                Monitor.Log($"Estimated gold      : {r.EstimatedGoldCost}g (charged only if CopyUseGoldCost={_config.CopyUseGoldCost})", LogLevel.Info);
+
+                Monitor.Log($"Mods ({r.ModsReport.Count}):", LogLevel.Info);
+                foreach (ModCompatibilityEntry mod in r.ModsReport)
+                    Monitor.Log($"  [{(mod.IsInstalled ? "installed" : "MISSING")}] {mod.ModName} ({mod.ModId}) affectedItems={mod.AffectedItemCount}", LogLevel.Info);
+
+                Monitor.Log($"Materials ({r.MaterialsList.Count} distinct, top 10):", LogLevel.Info);
+                foreach (MaterialRequirementEntry m in r.MaterialsList.OrderByDescending(x => x.RequiredCount).Take(10))
+                    Monitor.Log($"  [{m.Category}] {m.DisplayName} ({m.QualifiedItemId}) x{m.RequiredCount} owned/placed={m.OwnedOrPlacedCount}{(m.IsMissingModItem ? " MISSING-MOD " + m.SourceModId : string.Empty)}", LogLevel.Info);
+
+                foreach (string w in r.Warnings)
+                    Monitor.Log($"  Warning: {w}", LogLevel.Warn);
+
+                if (r.MissingModItemCount > 0)
+                    Monitor.Log("Clipboard text for Nexus:\n" + _copyPrecheck.BuildMissingModsClipboardText(r), LogLevel.Info);
+            });
+        }
+
+        private void HandleCopyApplyCommand(string command, string[] args)
+        {
+            if (!Context.IsWorldReady)
+            {
+                Monitor.Log("Load a save first before applying a Safe Farm Copy.", LogLevel.Warn);
+                return;
+            }
+
+            if (args.Length == 0)
+            {
+                Monitor.Log("Usage: dreams_copy_apply <VD-XXXX-XXXX> [interiors_only]", LogLevel.Warn);
+                return;
+            }
+
+            FarmCopyOptions options = ParseCopyOptions(args);
+            ResolveDreamForCopy(args, entry =>
+            {
+                if (entry?.Snapshot == null)
+                {
+                    Monitor.Log($"[ValleyDreams] No Dream Farm found for '{string.Join(" ", args)}'.", LogLevel.Warn);
+                    return;
+                }
+
+                _freeDecorService.Deactivate();
+                FarmCopyResult result = _copyApplier.ApplyCopy(entry.Snapshot, options, entry.IsOwnedByPlayer || entry.IsLocalExport);
+                LogCopyResult("Safe Farm Copy", result);
+            });
+        }
+
+        private void HandleCopyRollbackCommand(string command, string[] args)
+        {
+            if (!Context.IsWorldReady)
+            {
+                Monitor.Log("Load a save first before restoring a rollback.", LogLevel.Warn);
+                return;
+            }
+
+            RollbackMetadata? meta = _copyRollback.GetRollbackMetadata();
+            if (meta != null)
+                Monitor.Log($"[ValleyDreams] Rollback found: created {meta.CreatedAtUtc}, farm '{meta.FarmName}', copy of {meta.AppliedDreamCode} '{meta.AppliedFarmName}' (completed={meta.ApplyCompleted}).", LogLevel.Info);
+
+            _freeDecorService.Deactivate();
+            FarmCopyResult result = _copyRollback.RestoreRollback();
+            LogCopyResult("Rollback", result);
+        }
+
+        private void HandleCopyClearTerrainCommand(string command, string[] args)
+        {
+            bool ok = _copyApplier.ClearPersistedTerrain(out string message);
+            Monitor.Log($"[ValleyDreams] {message}", ok ? LogLevel.Info : LogLevel.Warn);
+        }
+
+        private void LogCopyResult(string label, FarmCopyResult result)
+        {
+            LogLevel level = result.Success ? LogLevel.Info : LogLevel.Warn;
+            Monitor.Log($"=== {label} Result ===", level);
+            Monitor.Log($"Success            : {result.Success}", level);
+            Monitor.Log($"Summary            : {result.SummaryMessage}", level);
+            Monitor.Log($"Applied            : {result.AppliedCount}", level);
+            Monitor.Log($"Skipped (mods)     : {result.SkippedMissingModCount}", level);
+            Monitor.Log($"Evacuated items    : {result.EvacuatedItemsCount}", level);
+            Monitor.Log($"Moving Chests      : {result.MovingChestsSpawned}", level);
+            Monitor.Log($"Rollback saved     : {result.RollbackSaved}", level);
+            foreach (string note in result.Notes)
+                Monitor.Log($"  Note: {note}", level);
         }
 
         private void HandleMenuCommand(string command, string[] args)
@@ -639,7 +1139,7 @@ namespace ValleyDreams
 
         private void HandleStatusCommand(string command, string[] args)
         {
-            Monitor.Log("=== Valley Dreams v1.2.0 Status ===", LogLevel.Info);
+            Monitor.Log($"=== Valley Dreams v{ModManifest.Version} Status ===", LogLevel.Info);
             bool hasBound = _catalog.HasActiveBoundDreamForCurrentSave(out string boundCode);
             Monitor.Log($"My Dream Code      : {_catalog.EnsureMyDreamCode()} (SaveBound={(hasBound ? boundCode : "none")}, theme={_catalog.Prefs.MyCardThemeId}, music={_catalog.Prefs.MyMusicTrackId}, host={_catalog.Prefs.MyHostArchetype})", LogLevel.Info);
             Monitor.Log($"Cloud Endpoint     : {(_submissionClient.IsCloudOnlineEnabled ? _config.SubmissionEndpointUrl : "Offline/Disabled")} (CacheMax={_config.CloudCacheMaxEntries})", LogLevel.Info);

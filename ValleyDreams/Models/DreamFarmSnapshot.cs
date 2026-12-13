@@ -24,7 +24,8 @@ namespace ValleyDreams.Models
 
         public string Season { get; set; } = "spring";
 
-        public string FarmTypeId { get; set; } = "0";
+        /// <summary>v1.3.1 (M11): "" = unknown (cloud stub or pre-1.3.0 snapshot), never silently Standard.</summary>
+        public string FarmTypeId { get; set; } = string.Empty;
 
         public string MapPath { get; set; } = "Maps\\Farm";
 
@@ -65,6 +66,12 @@ namespace ValleyDreams.Models
         /// Null when the farm has no custom terraformed tiles (0 extra JSON bytes).
         /// </summary>
         public List<int[]>? TerrainPatches { get; set; }
+
+        /// <summary>
+        /// Creator permission for Safe Farm Copy (v1.3.0). Defaults to true so farms uploaded
+        /// before v1.3.0 (field absent in JSON) stay copyable, keeping full backward compatibility.
+        /// </summary>
+        public bool AllowFarmCopy { get; set; } = true;
     }
 
     public sealed class DreamRectDto
