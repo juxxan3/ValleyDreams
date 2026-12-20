@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -2467,31 +2466,27 @@ namespace ValleyDreams.UI
             }
         }
 
+        /// <summary>
+        /// Never launches anything outside the game: the folder path is copied to the clipboard and shown on screen,
+        /// so the player can paste it into their own file manager.
+        /// </summary>
         private void OpenExportsFolderSafely()
         {
             string dir = _exporter.ExportsRootDirectory;
+            bool copied = false;
             try
             {
                 Directory.CreateDirectory(dir);
-                if (Constants.TargetPlatform == GamePlatform.Android)
-                {
-                    string toast = _helper.Translation.Get("album.export.folder_opened_toast", new { path = dir });
-                    Game1.addHUDMessage(new HUDMessage(toast, HUDMessage.newQuest_type));
-                    return;
-                }
-
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = dir,
-                    UseShellExecute = true
-                });
+                if (Constants.TargetPlatform != GamePlatform.Android)
+                    copied = DesktopClipboard.SetText(dir);
             }
             catch (Exception ex)
             {
-                _monitor.Log($"Could not open Exports folder in file manager: {ex.Message}", LogLevel.Trace);
-                string toast = _helper.Translation.Get("album.export.folder_opened_toast", new { path = dir });
-                Game1.addHUDMessage(new HUDMessage(toast, HUDMessage.newQuest_type));
+                _monitor.Log($"Could not copy the Exports folder path: {ex.Message}", LogLevel.Trace);
             }
+
+            string toast = _helper.Translation.Get(copied ? "album.export.folder_copied_toast" : "album.export.folder_opened_toast", new { path = dir });
+            Game1.addHUDMessage(new HUDMessage(toast, HUDMessage.newQuest_type));
         }
 
         public override void receiveKeyPress(Keys key)

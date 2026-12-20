@@ -25,6 +25,7 @@ namespace ValleyDreams
         private DreamFarmExporter _exporter = null!;
         private DreamTourManager _tourManager = null!;
         private DreamSubmissionClient _submissionClient = null!;
+        private TravelRelayService _travelRelay = null!;
         private DreamDeletionService _deletionService = null!;
         private BusStopTourPostService _busStopPost = null!;
         private DreamAtomicDataStore _dataStore = null!;
@@ -78,6 +79,7 @@ namespace ValleyDreams
             _tourManager = new DreamTourManager(helper, Monitor, () => _config, _catalog, _hostCompanion, OpenAlbumMenu);
             _freeDecorRenderer = new FreeDecorRenderer(helper, _freeDecorService, _tourManager);
             _submissionClient = new DreamSubmissionClient(helper, Monitor, () => _config, _catalog, _exporter);
+            _travelRelay = new TravelRelayService(Monitor, () => _config);
             _submissionClient.SetActiveTourCodeProvider(() => _tourManager.IsInAnyTourLocation ? _tourManager.ActiveEntry?.Snapshot?.DreamCode : null);
             _tourManager.SetCloudReportHandlers(
                 code => _submissionClient.ReportDreamAsync(code),
@@ -229,6 +231,9 @@ namespace ValleyDreams
                 Monitor.Log($"[ValleyDreams] Re-applied {applied} copied terrain patch(es) from data/ ({reason}).", LogLevel.Trace);
         }
 
+        /// <summary>For other mods of the same author: the relay of the travelling children (see <see cref="IValleyDreamsTravelApi"/>).</summary>
+        public override object GetApi() => _travelRelay;
+
         private void OnUpdateTicked(object? sender, UpdateTickedEventArgs e)
         {
             CurrentTick++;
@@ -238,6 +243,7 @@ namespace ValleyDreams
             _tourManager.OnUpdateTicked();
             _exporter.ProcessPendingScreenshots();
             _submissionClient.ProcessPendingToasts();
+            _travelRelay.Pump();
 
             if (_pendingFarmSubmit != null &&
                 _pendingFarmSubmit.ArrivedOnFarm &&

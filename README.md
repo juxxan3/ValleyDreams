@@ -1,6 +1,12 @@
-# Valley Dreams (v1.3.3)
+# Valley Dreams (v1.4.0)
 
 Visit other players' Stardew Valley farms and interiors via shareable **Dream Codes (`VD-XXXX-XXXX`)**, customize postcard-style **Dream Cards**, choose custom farm music, walk alongside ephemeral **Host Companions**, and decorate at pixel precision with **Free Decor Mode (`F7`)**. Rebuild a farm you love with a legit **Ghost Blueprint (`F6`)**, or apply it to your own farm with the **Safe Farm Copy**, protected by an automatic backup and one-click **Undo Copy**.
+
+## What's new in v1.4.0
+
+- **Optional travel relay for Valley Buddies:** exposes a small mod API (`IValleyDreamsTravelApi`) that the *Valley Buddies* mod can use to send a grown child's trip to another player's farm. It is used only when the player turns it on in Valley Buddies and online submission is enabled here; with it off, no request is made. Routes are limited to a fixed list (`send`, `claim`, `finish`, `refuse`, `status`, `ack`, `forget`), bodies are capped at 4 KB, and only HTTPS endpoints are accepted (plain HTTP only for a local test address on the same computer).
+- **No external process launching:** the mod no longer calls `Process.Start`. The **Copy Exports Folder Path** button copies the folder path to the clipboard and shows it on screen, so you can paste it into your own file manager.
+- **Clean release archive:** the release zip contains only `manifest.json`, `ValleyDreams.dll` and the `i18n/` translations: no nested archives, no executables, no scripts, no `Exports/` or `Cache/` data.
 
 ## What's new in v1.3.3
 
@@ -71,19 +77,32 @@ Visit other players' Stardew Valley farms and interiors via shareable **Dream Co
 ## Installation
 
 1. Install SMAPI `4.0.0+`.
-2. Download the latest release zip (`ValleyDreams-1.3.3.zip`).
+2. Download the latest release zip (`ValleyDreams-1.4.0.zip`).
 3. Extract the `ValleyDreams/` folder into your `Stardew Valley/Mods/` directory.
 4. Launch the game via SMAPI and visit the Valley Dreams mailbox in `BusStop` (tile `(26, 22)`).
 
 ## Building from Source
 
-1. Install the `.NET 6.0` (or `.NET 8.0`) SDK.
-2. Clone this repository.
-3. Run:
+The release DLL is built from exactly the source in this repository, with no extra steps.
+
+1. Install the `.NET 6.0` SDK (or newer) and Stardew Valley 1.6 with SMAPI `4.0.0+`.
+2. Clone this repository:
+   ```bash
+   git clone https://github.com/juxxan3/ValleyDreams.git
+   cd ValleyDreams
+   ```
+3. Build:
    ```bash
    dotnet build ValleyDreams/ValleyDreams.csproj -c Release
    ```
-   `Pathoschild.Stardew.ModBuildConfig` automatically resolves your local Stardew Valley installation without hardcoded paths.
+   `Pathoschild.Stardew.ModBuildConfig` finds your local Stardew Valley installation by itself (no hardcoded paths). If it cannot, pass it: `-p:GamePath="<path to Stardew Valley>"`.
+4. The result is `ValleyDreams/bin/Release/net6.0/ValleyDreams.dll`. By default the build also copies the mod into your `Mods/` folder; add `-p:EnableModDeploy=false` to only compile.
+
+The build is deterministic (`Deterministic=true` with `PathMap`), so the DLL contains no local folder names. The only dependency is the `Pathoschild.Stardew.ModBuildConfig` NuGet package; the game and SMAPI assemblies are referenced, never bundled.
+
+**What the release zip contains:** `ValleyDreams/manifest.json`, `ValleyDreams/ValleyDreams.dll` and `ValleyDreams/i18n/*.json` (11 languages). Nothing else.
+
+**Network use:** the mod talks to one HTTPS endpoint (see `Config/DreamConfig.cs`) and only for features the player turns on: sharing or downloading a Dream Farm by code, and the optional travel relay. It does not launch other programs and does not download or run code.
 
 ## Console Commands
 
