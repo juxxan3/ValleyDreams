@@ -5,11 +5,12 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using StardewModdingAPI;
 using StardewValley;
+using ValleyDreams.UI;
 
 namespace ValleyDreams.Services
 {
     /// <summary>
-    /// Atomic JSON persistence inside the mod's own data/ folder (.tmp write + .bak rotation).
+    /// Atomic JSON persistence in the folder SMAPI keeps for this mod (.tmp write + .bak rotation).
     /// Never touches the game save XML.
     /// </summary>
     public sealed class DreamAtomicDataStore
@@ -34,9 +35,54 @@ namespace ValleyDreams.Services
         {
             _helper = helper;
             _monitor = monitor;
+            DataDirectory = Path.Combine(Constants.DataPath, ".smapi", "mod-data", helper.ModRegistry.ModID.ToLowerInvariant());
+            BringDataFromModFolder(Path.Combine(helper.DirectoryPath, "data"));
         }
 
-        public string DataDirectory => Path.Combine(_helper.DirectoryPath, "data");
+        /// <summary>
+        /// v1.4.2: the folder that SMAPI keeps for this mod beside the saves of the game. Until then the data were inside the
+        /// folder of the mod, and whoever deleted it to install a new version lost ornaments, codes and the undo of a copied farm.
+        /// </summary>
+        public string DataDirectory { get; }
+
+        /// <summary>
+        /// Moves the data of older versions once. The old file stays where it was with another ending: as a spare copy, and so
+        /// that it never comes back over newer data.
+        /// </summary>
+        private void BringDataFromModFolder(string oldFolder)
+        {
+            const string movedMark = ".moved";
+            if (!Directory.Exists(oldFolder))
+                return;
+
+            int moved = 0;
+            foreach (string oldFile in Directory.GetFiles(oldFolder))
+            {
+                string name = Path.GetFileName(oldFile);
+                if (name.EndsWith(movedMark, StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                try
+                {
+                    string newFile = Path.Combine(DataDirectory, name);
+                    if (!File.Exists(newFile))
+                    {
+                        Directory.CreateDirectory(DataDirectory);
+                        File.Copy(oldFile, newFile);
+                        moved++;
+                    }
+
+                    File.Move(oldFile, oldFile + movedMark, overwrite: true);
+                }
+                catch (Exception ex)
+                {
+                    _monitor.Log($"[ValleyDreams] Could not move '{name}' out of the mod folder; it will be tried again next time: {ex.Message}", LogLevel.Warn);
+                }
+            }
+
+            if (moved > 0)
+                _monitor.Log($"[ValleyDreams] Moved {moved} data file(s) to '.smapi/mod-data', where they survive an update of the mod.", LogLevel.Info);
+        }
 
         /// <summary>Save folder name reduced to [A-Za-z0-9_-], or null before a save is loaded.</summary>
         public static string? GetSanitizedSaveFolder()
@@ -140,7 +186,7 @@ namespace ValleyDreams.Services
                              fileName.StartsWith("decor_", StringComparison.OrdinalIgnoreCase) ||
                              fileName.StartsWith("applied_terrain_", StringComparison.OrdinalIgnoreCase)))
                         {
-                            Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("data.bak_recovered", new { file = fileName }), HUDMessage.newQuest_type));
+                            DreamNotice.Show(_helper.Translation.Get("data.bak_recovered", new { file = fileName }), HUDMessage.newQuest_type);
                         }
                         return backupValue;
                     }

@@ -9,6 +9,7 @@ using ValleyDreams.Config;
 using ValleyDreams.Models;
 using ValleyDreams.Services;
 using ValleyDreams.UI;
+using ValleyDreams.Watercolor;
 
 namespace ValleyDreams
 {
@@ -29,6 +30,7 @@ namespace ValleyDreams
         private DreamDeletionService _deletionService = null!;
         private BusStopTourPostService _busStopPost = null!;
         private DreamAtomicDataStore _dataStore = null!;
+        private DreamJournalService _journal = null!;
         private DreamFarmCopyPrecheckService _copyPrecheck = null!;
         private DreamFarmRollbackService _copyRollback = null!;
         private DreamFarmApplierService _copyApplier = null!;
@@ -68,15 +70,27 @@ namespace ValleyDreams
                 _config.BusStopPostTileY = DreamConfig.DefaultBusStopPostTileY;
                 configChanged = true;
             }
+            // v1.4.2: Valley Architect opens with F8, the old key for the photo of the farm: with both mods that photo was never
+            // taken. It moves once; whoever wants F8 back can choose it again in the settings
+            if (_config.ExportHotkey == SButton.F8 && !_config.ExportHotkeyReviewed && helper.ModRegistry.IsLoaded("Juxxan3.ValleyArchitect"))
+            {
+                _config.ExportHotkey = DreamConfig.DefaultExportHotkey;
+                _config.ExportHotkeyReviewed = true;
+                configChanged = true;
+            }
             if (configChanged)
                 helper.WriteConfig(_config);
 
-            _catalog = new DreamCatalogService(helper, Monitor);
+            DreamscapeArt.Initialize(helper, Monitor);
+            _dataStore = new DreamAtomicDataStore(helper, Monitor);
+            _catalog = new DreamCatalogService(helper, Monitor, _dataStore);
+            _journal = new DreamJournalService(Monitor, _dataStore);
             _freeDecorCatalog = new FreeDecorCatalog();
-            _freeDecorService = new FreeDecorService(helper, Monitor, () => _config, _freeDecorCatalog);
+            _freeDecorService = new FreeDecorService(helper, Monitor, () => _config, _freeDecorCatalog, _dataStore, new WallPaintingService(helper.Translation, _journal));
+            _journal.Torn += _freeDecorService.TakeDown;
             _hostCompanion = new DreamHostCompanionService(helper, Monitor);
             _exporter = new DreamFarmExporter(helper, Monitor, () => _config, _freeDecorService, _catalog, () => _catalog.ReloadCatalog());
-            _tourManager = new DreamTourManager(helper, Monitor, () => _config, _catalog, _hostCompanion, OpenAlbumMenu);
+            _tourManager = new DreamTourManager(helper, Monitor, () => _config, _catalog, _hostCompanion, OpenAlbumMenu) { Journal = _journal, OpenEasel = OpenEasel };
             _freeDecorRenderer = new FreeDecorRenderer(helper, _freeDecorService, _tourManager);
             _submissionClient = new DreamSubmissionClient(helper, Monitor, () => _config, _catalog, _exporter);
             _travelRelay = new TravelRelayService(Monitor, () => _config);
@@ -91,8 +105,7 @@ namespace ValleyDreams
             _deletionService = new DreamDeletionService(helper, Monitor, _catalog, _tourManager, _submissionClient);
             _busStopPost = new BusStopTourPostService(helper, () => _config, OpenAlbumMenu);
 
-            // v1.3.0 Safe Farm Copy engine (all custom data in data/, atomic .tmp + .bak, zero save XML edits)
-            _dataStore = new DreamAtomicDataStore(helper, Monitor);
+            // v1.3.0 Safe Farm Copy engine (custom data in files of its own, atomic .tmp + .bak, zero save XML edits)
             _copyPrecheck = new DreamFarmCopyPrecheckService(helper, Monitor);
             _copyRollback = new DreamFarmRollbackService(helper, Monitor, _dataStore, _exporter, _freeDecorService);
             _copyApplier = new DreamFarmApplierService(
@@ -106,7 +119,7 @@ namespace ValleyDreams
                 () => _tourManager.IsInTour);
             _copyRollback.AttachApplier(_copyApplier);
 
-            // v1.3.0 Part 2 Ghost Blueprint (read-only visual guide, host and farmhands, data/blueprint_SAVE.json)
+            // v1.3.0 Part 2 Ghost Blueprint (read-only visual guide, host and farmhands, blueprint_SAVE.json)
             _blueprint = new DreamBlueprintService(helper, Monitor, () => _config, _dataStore, _copyPrecheck, _freeDecorService);
             _blueprintRenderer = new DreamBlueprintRenderer(helper, _blueprint, _freeDecorService, _tourManager, () => _config, OpenBlueprintMaterialsMenu);
             _freeDecorService.PlacementsChanged += _blueprint.MarkDirty;
@@ -127,6 +140,7 @@ namespace ValleyDreams
             helper.Events.Display.RenderedStep += OnRenderedStep;
             helper.Events.Display.RenderedWorld += OnRenderedWorld;
             helper.Events.Display.RenderedHud += OnRenderedHud;
+            helper.Events.Display.RenderedActiveMenu += (_, e) => DreamNotice.DrawOnWindow(e.SpriteBatch);
 
             helper.Events.World.ObjectListChanged += (_, e) => MarkBlueprintDirty(e.Location);
             helper.Events.World.TerrainFeatureListChanged += (_, e) => MarkBlueprintDirty(e.Location);
@@ -144,6 +158,7 @@ namespace ValleyDreams
         private void OnGameLaunched(object? sender, GameLaunchedEventArgs e)
         {
             _hostCompanion.InitializeIntegrationCheck();
+            DreamSounds.Register(Helper, Monitor);
             _catalog.ReloadCatalog();
             RegisterGmcm();
         }
@@ -244,6 +259,9 @@ namespace ValleyDreams
             _exporter.ProcessPendingScreenshots();
             _submissionClient.ProcessPendingToasts();
             _travelRelay.Pump();
+            _journal.Pump();
+            if (Context.IsPlayerFree && !_freeDecorService.IsActive && _freeDecorService.FindPaintingInReach() != null)
+                Game1.mouseCursor = Game1.cursor_look;
 
             if (_pendingFarmSubmit != null &&
                 _pendingFarmSubmit.ArrivedOnFarm &&
@@ -291,6 +309,7 @@ namespace ValleyDreams
             _tourManager.ForceCleanupBeforeSave();
             _copyApplier.ClearClientCoopTerrainCache();
             _blueprint.ClearMemory();
+            _journal.ForgetPictures();
         }
 
         private void OnWarped(object? sender, WarpedEventArgs e)
@@ -317,6 +336,13 @@ namespace ValleyDreams
             if (!Context.IsWorldReady)
                 return;
 
+            if (Context.IsPlayerFree && _config.JournalHotkey != SButton.None && e.Button == _config.JournalHotkey)
+            {
+                Helper.Input.Suppress(e.Button);
+                OpenJournal();
+                return;
+            }
+
             if (_tourManager.IsInAnyTourLocation)
             {
                 _tourManager.OnButtonPressed(e);
@@ -335,7 +361,7 @@ namespace ValleyDreams
                 Helper.Input.Suppress(e.Button);
                 bool visible = _blueprint.ToggleVisibility();
                 Game1.playSound("smallSelect");
-                Game1.addHUDMessage(new HUDMessage(Helper.Translation.Get(visible ? "blueprint.msg.shown" : "blueprint.msg.hidden"), HUDMessage.newQuest_type));
+                DreamNotice.Show(Helper.Translation.Get(visible ? "blueprint.msg.shown" : "blueprint.msg.hidden"), HUDMessage.newQuest_type);
                 return;
             }
 
@@ -365,8 +391,82 @@ namespace ValleyDreams
                 return;
             }
 
+            if (Context.IsPlayerFree && e.Button.IsActionButton() && _freeDecorService.FindPaintingInReach() is { } painting)
+            {
+                Helper.Input.Suppress(e.Button);
+                OpenJournal(painting.Id);
+                return;
+            }
+
             _busStopPost.OnButtonPressed(e);
         }
+
+        /// <summary>v2.0.0: the dream journal, at the page of that postcard or at the last one.</summary>
+        private void OpenJournal(string? openAt = null)
+        {
+            if (!Context.IsWorldReady)
+                return;
+
+            _freeDecorService.Deactivate();
+            bool canHang = FreeDecorService.GetEditableLocationKey(Game1.currentLocation) != null;
+            Game1.activeClickableMenu = new DreamJournalMenu(
+                Helper.Translation,
+                _journal,
+                DreamAgain,
+                canHang ? _freeDecorService.StartHanging : null,
+                OpenEasel,
+                openAt);
+        }
+
+        /// <summary>v2.0.0: the easel, to paint whatever is in front of the player: a farm they dream of or a corner of their valley.</summary>
+        private void OpenEasel()
+        {
+            if (!Context.IsWorldReady || Game1.currentLocation == null || Game1.eventUp)
+                return;
+
+            _freeDecorService.Deactivate();
+            DreamNotice.DismissAll();
+            Game1.activeClickableMenu = new DreamEaselMenu(
+                Monitor,
+                Helper.Translation,
+                technique => _tourManager.IsInAnyTourLocation && _tourManager.ActiveEntry is { } dreamt
+                    ? _journal.Draft(dreamt.Snapshot, technique, isPaintedByHand: true)
+                    : _journal.DraftHere(technique),
+                _journal.Keep);
+        }
+
+        /// <summary>v2.0.0: back to a farm of the journal; if it is no longer in this computer, it is asked of the cloud.</summary>
+        private void DreamAgain(string code)
+        {
+            string wanted = DreamCardProfile.NormalizeDreamCode(code);
+            DreamCatalogEntry? entry = _catalog.FindByDreamCode(wanted);
+            if (entry is { IsCloudStub: false })
+            {
+                _tourManager.StartTour(entry);
+                return;
+            }
+
+            if (!_submissionClient.IsCloudOnlineEnabled)
+            {
+                DreamNotice.Show(Helper.Translation.Get("album.search.code_not_found", new { code = wanted }), HUDMessage.error_type);
+                return;
+            }
+
+            DreamNotice.Show(Helper.Translation.Get("cloud.searching", new { code = wanted }), HUDMessage.newQuest_type);
+            _submissionClient.FetchDreamByCodeAsync(wanted, result =>
+            {
+                if (result.Success && result.Entry != null && Context.IsPlayerFree)
+                    _tourManager.StartTour(result.Entry);
+                else
+                    DreamNotice.Show(result.Message, result.Success ? HUDMessage.newQuest_type : HUDMessage.error_type);
+            });
+        }
+
+        /// <summary>
+        /// v2.0.0: true while the game photographs a whole map, piece by piece. What belongs to the screen and not to the land
+        /// (bars, labels, plans) came out repeated in every piece of the farm's photo.
+        /// </summary>
+        internal static bool IsMapPhoto => Game1.game1 is { takingMapScreenshot: true };
 
         private void OnRenderedStep(object? sender, RenderedStepEventArgs e)
         {
@@ -378,8 +478,11 @@ namespace ValleyDreams
         private void OnRenderedWorld(object? sender, RenderedWorldEventArgs e)
         {
             _busStopPost.OnRenderedWorld(e.SpriteBatch);
-            _blueprintRenderer.OnRenderedWorld(e.SpriteBatch);
             _tourManager.OnRenderedWorld(e.SpriteBatch);
+            if (IsMapPhoto)
+                return;
+
+            _blueprintRenderer.OnRenderedWorld(e.SpriteBatch);
             _freeDecorRenderer.OnRenderedWorld(e.SpriteBatch);
             if (_tourManager.IsInAnyTourLocation)
                 _hostCompanion.OnRenderedWorld(e.SpriteBatch, _tourManager.IsPhotoMode);
@@ -387,6 +490,9 @@ namespace ValleyDreams
 
         private void OnRenderedHud(object? sender, RenderedHudEventArgs e)
         {
+            if (IsMapPhoto)
+                return;
+
             _tourManager.OnRenderedHud(e.SpriteBatch);
             _freeDecorService.OnRenderedHud(e.SpriteBatch);
             _blueprintRenderer.OnRenderedHud(e.SpriteBatch);
@@ -410,7 +516,9 @@ namespace ValleyDreams
                 WarpToFarmAndAutoSubmit,
                 () => _freeDecorService.ToggleMode(),
                 initialTab: 0,
-                copyUi: BuildCopyUiContext());
+                copyUi: BuildCopyUiContext(),
+                journal: _journal,
+                openJournal: () => OpenJournal());
         }
 
         /// <summary>v1.3.0 Part 3: services the album and the Copy / Blueprint modal share.</summary>
@@ -456,13 +564,13 @@ namespace ValleyDreams
             };
 
             Point entry = farm.GetMainFarmHouseEntry();
-            Game1.addHUDMessage(new HUDMessage(Helper.Translation.Get("submit.warping_to_farm"), HUDMessage.newQuest_type));
+            DreamNotice.Show(Helper.Translation.Get("submit.warping_to_farm"), HUDMessage.newQuest_type);
             Game1.warpFarmer("Farm", entry.X, entry.Y + 1, 2);
         }
 
         private void RegisterGmcm()
         {
-            IGenericModConfigMenuApi? gmcm = Helper.ModRegistry.GetApi<IGenericModConfigMenuApi>("spacechase0.GenericModConfigMenu");
+            IGenericModConfigMenuApi? gmcm = RoomyConfigMenu.Around(Helper.ModRegistry.GetApi<IGenericModConfigMenuApi>("spacechase0.GenericModConfigMenu"));
             if (gmcm == null)
                 return;
 
@@ -489,13 +597,21 @@ namespace ValleyDreams
                 name: () => Helper.Translation.Get("gmcm.decor_hotkey.name"),
                 tooltip: () => Helper.Translation.Get("gmcm.decor_hotkey.tooltip"));
 
+            gmcm.AddKeybind(
+                mod: ModManifest,
+                getValue: () => _config.JournalHotkey,
+                setValue: value => _config.JournalHotkey = value,
+                name: () => Helper.Translation.Get("gmcm.journal_key.name"),
+                tooltip: () => Helper.Translation.Get("gmcm.journal_key.tooltip"));
+
             gmcm.AddTextOption(
                 mod: ModManifest,
                 getValue: () => _config.FreeDecorEconomyMode,
                 setValue: value => _config.FreeDecorEconomyMode = value,
                 name: () => Helper.Translation.Get("gmcm.decor_economy.name"),
                 tooltip: () => Helper.Translation.Get("gmcm.decor_economy.tooltip"),
-                allowedValues: new[] { "Creative", "GoldCost" });
+                allowedValues: new[] { "Creative", "GoldCost" },
+                formatAllowedValue: value => Helper.Translation.Get("gmcm.decor_economy.value." + value));
 
             gmcm.AddNumberOption(
                 mod: ModManifest,
@@ -513,6 +629,15 @@ namespace ValleyDreams
                 setValue: value => _config.PauseTimeDuringTour = value,
                 name: () => Helper.Translation.Get("gmcm.pause_time.name"),
                 tooltip: () => Helper.Translation.Get("gmcm.pause_time.tooltip"));
+
+            gmcm.AddTextOption(
+                mod: ModManifest,
+                getValue: () => _config.DreamEntrance,
+                setValue: value => _config.DreamEntrance = value,
+                name: () => Helper.Translation.Get("gmcm.dream_entrance.name"),
+                tooltip: () => Helper.Translation.Get("gmcm.dream_entrance.tooltip"),
+                allowedValues: new[] { DreamConfig.EntranceFirstTime, DreamConfig.EntranceAlways, DreamConfig.EntranceShort, DreamConfig.EntranceOff },
+                formatAllowedValue: value => Helper.Translation.Get("gmcm.dream_entrance.value." + value));
 
             gmcm.AddBoolOption(
                 mod: ModManifest,
@@ -626,6 +751,16 @@ namespace ValleyDreams
                 "dreams_menu",
                 "Opens the Valley Dreams Album from any map.",
                 HandleMenuCommand);
+
+            helper.ConsoleCommands.Add(
+                "dreams_journal",
+                "Opens the dream journal, with the postcards of the farms you have visited and your own paintings.",
+                (_, _) => OpenJournal());
+
+            helper.ConsoleCommands.Add(
+                "dreams_easel",
+                "Sets up the easel to paint what is in front of you, in a dream or in your own valley.",
+                (_, _) => OpenEasel());
 
             helper.ConsoleCommands.Add(
                 "dreams_export",
@@ -751,7 +886,7 @@ namespace ValleyDreams
                     requesterOwnsDream: entry.IsOwnedByPlayer || entry.IsLocalExport,
                     sourcePath: entry.SourceLabel + "/" + System.IO.Path.GetFileName((entry.FolderPath ?? string.Empty).TrimEnd('/', '\\')));
                 Monitor.Log($"[ValleyDreams] {message}", ok ? LogLevel.Info : LogLevel.Warn);
-                Game1.addHUDMessage(new HUDMessage(message, ok ? HUDMessage.newQuest_type : HUDMessage.error_type));
+                DreamNotice.Show(message, ok ? HUDMessage.newQuest_type : HUDMessage.error_type);
                 if (ok)
                     LogBlueprintSummary();
             });

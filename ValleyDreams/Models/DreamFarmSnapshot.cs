@@ -72,6 +72,77 @@ namespace ValleyDreams.Models
         /// before v1.3.0 (field absent in JSON) stay copyable, keeping full backward compatibility.
         /// </summary>
         public bool AllowFarmCopy { get; set; } = true;
+
+        /// <summary>
+        /// v2.0.0: stumps, logs, boulders and giant crops still standing. Null in farms saved by older versions, which never
+        /// wrote them down: then none is shown, since those of the empty map are the first thing a farmer clears.
+        /// </summary>
+        public List<DreamClump>? Clumps { get; set; }
+
+        /// <summary>
+        /// v2.0.0: bushes as [X, Y, size, sheet offset, flipped, days old]. Null in older farms: the map's own stay.
+        /// </summary>
+        public List<int[]>? Bushes { get; set; }
+
+        /// <summary>v2.0.0: tilled soil with nothing planted, as [X, Y, watered].</summary>
+        public List<int[]>? TilledSoil { get; set; }
+
+        /// <summary>v2.0.0: whether the greenhouse stands or is still a ruin. Null in older farms: it stands.</summary>
+        public bool? GreenhouseRepaired { get; set; }
+
+        /// <summary>v2.0.0: the farm animals, wherever they were when the farm was saved.</summary>
+        public List<DreamAnimal>? Animals { get; set; }
+
+        /// <summary>v2.0.0: the cats, dogs and turtles of the farm.</summary>
+        public List<DreamPet>? Pets { get; set; }
+    }
+
+    /// <summary>v2.0.0: something that takes several tiles: a stump, a boulder, a meteorite or a giant crop.</summary>
+    public sealed class DreamClump
+    {
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public int Width { get; set; } = 2;
+
+        public int Height { get; set; } = 2;
+
+        public int Sprite { get; set; }
+
+        public string? Texture { get; set; }
+
+        public string? GiantCropId { get; set; }
+    }
+
+    public sealed class DreamAnimal
+    {
+        public string Type { get; set; } = string.Empty;
+
+        public string Name { get; set; } = string.Empty;
+
+        public string? SkinId { get; set; }
+
+        public bool IsBaby { get; set; }
+
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+    }
+
+    public sealed class DreamPet
+    {
+        public string PetType { get; set; } = string.Empty;
+
+        public string Breed { get; set; } = "0";
+
+        public string Name { get; set; } = string.Empty;
+
+        public string? HatId { get; set; }
+
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
     }
 
     public sealed class DreamRectDto
@@ -148,6 +219,19 @@ namespace ValleyDreams.Models
         public DreamPaintChannel? PaintRoofColor { get; set; }
 
         public DreamPaintChannel? PaintTrimColor { get; set; }
+
+        /// <summary>v2.0.0: true when the animals' door stands open.</summary>
+        public bool? AnimalDoorOpen { get; set; }
+
+        /// <summary>v2.0.0: true when a horse lives in this stable.</summary>
+        public bool? HasHorse { get; set; }
+
+        /// <summary>v2.0.0: what swims in a fish pond, how many, and the net it wears.</summary>
+        public string? PondFishId { get; set; }
+
+        public int? PondFishCount { get; set; }
+
+        public int? PondNetting { get; set; }
     }
 
     public sealed class DreamObject
@@ -175,6 +259,15 @@ namespace ValleyDreams.Models
         public bool PotCropFullyGrown { get; set; }
 
         public bool PotWatered { get; set; }
+
+        /// <summary>v1.4.2: whether a brazier or campfire is burning; null for anything else and in older snapshots.</summary>
+        public bool? IsLit { get; set; }
+
+        /// <summary>v1.4.2: which way a mannequin looks.</summary>
+        public int? Facing { get; set; }
+
+        /// <summary>v1.4.2: what a mannequin wears, each piece as "(P)2" or, when it can be dyed, "(P)2|#RRGGBB".</summary>
+        public List<string>? Outfit { get; set; }
     }
 
     public sealed class DreamFlooring
@@ -197,6 +290,9 @@ namespace ValleyDreams.Models
         public int GrowthStage { get; set; } = 5;
 
         public bool Stump { get; set; }
+
+        /// <summary>v2.0.0: true when moss grows on it.</summary>
+        public bool? Moss { get; set; }
     }
 
     public sealed class DreamFruitTree
@@ -208,6 +304,9 @@ namespace ValleyDreams.Models
         public string TreeId { get; set; } = "628";
 
         public int GrowthStage { get; set; } = 4;
+
+        /// <summary>v2.0.0: how many fruits hang from it.</summary>
+        public int? Fruit { get; set; }
     }
 
     public sealed class DreamCrop

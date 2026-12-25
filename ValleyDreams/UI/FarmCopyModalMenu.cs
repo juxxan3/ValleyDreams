@@ -41,8 +41,9 @@ namespace ValleyDreams.UI
         private const int TabH = 44;
         private const int BtnH = 44;
         private const int CheckH = 40;
-        private const int LineH = 26;
         private const int LayerCount = 9;
+
+        private static int LineH => DreamUiTheme.LineHeight;
 
         private sealed class TextLine
         {
@@ -109,14 +110,10 @@ namespace ValleyDreams.UI
         private Color _compatColor;
         private string _titleText = string.Empty;
         private Vector2 _titlePos;
-        private string _compatText = string.Empty;
-        private Vector2 _compatPos;
+        private List<string> _compatLines = new();
         private Rectangle _linesArea;
-        private Rectangle _checksArea;
+        private int _buttonsTop;
         private bool _showChecks;
-        private string _toastText = string.Empty;
-        private Vector2 _toastPos;
-        private int _toastTicks;
 
         // Scratch structs reused by draw (never allocated per frame)
         private Rectangle _r;
@@ -197,11 +194,9 @@ namespace ValleyDreams.UI
                 ? T("copymodal.compat.same", new { type = target })
                 : T("copymodal.compat.diff", new { source, target });
             _compatColor = _report.SameFarmType ? DreamUiTheme.GreenAction : DreamUiTheme.AmberGold;
-            List<string> compatLines = Wrap(font, compat, innerW - 24);
-            _compatText = compatLines.Count > 1 ? compatLines[0] + "\n" + compatLines[1] : compat;
-            int compatH = compatLines.Count > 1 ? LineH * 2 + 10 : LineH + 12;
+            _compatLines = Wrap(font, compat, innerW - 24);
+            int compatH = _compatLines.Count * LineH + 10;
             _compatPill = new Rectangle(innerX, y, innerW, compatH);
-            _compatPos = new Vector2(innerX + 12, y + 6);
             y += compatH + 10;
 
             // Tabs
@@ -214,7 +209,8 @@ namespace ValleyDreams.UI
             _tabCopyLabel = DreamUiTheme.TrimEllipsis(font, T("copymodal.tab.copy"), _tabCopy.bounds.Width - 16);
             _tabBlueprintLabelPos = CenterText(font, _tabBlueprintLabel, _tabBlueprint.bounds);
             _tabCopyLabelPos = CenterText(font, _tabCopyLabel, _tabCopy.bounds);
-            y += TabH + 12;
+            if (_creatorAllows && _result == null)
+                y += TabH + 12;
 
             int buttonsY = _panel.Bottom - Pad - BtnH;
             _buttons.Clear();
@@ -273,10 +269,11 @@ namespace ValleyDreams.UI
             {
                 _showChecks = true;
                 int checksH = ((LayerCount + 1) / 2) * CheckH;
-                _checksArea = new Rectangle(innerX, y, innerW, checksH);
                 BuildLayerChecks(font, innerX, y, innerW);
                 y += checksH + 8;
 
+                if (_confirmStep) // first of all: below the list nobody saw it
+                    AddWrapped(font, T("copymodal.confirm.warning"), DreamUiTheme.RedAlert, innerW - 16, 0);
                 BuildSafetyLines(font, innerW - 16);
                 bool anyLayer = _options.AnyExteriorLayer || _options.AnyInteriorLayer;
                 bool goldOk = !_ctx.GetConfig().CopyUseGoldCost || Game1.player.Money >= _report.EstimatedGoldCost;
@@ -285,7 +282,6 @@ namespace ValleyDreams.UI
 
                 if (_confirmStep)
                 {
-                    AddWrapped(font, T("copymodal.confirm.warning"), DreamUiTheme.RedAlert, innerW - 16, 0);
                     if (missingMods)
                     {
                         AddButtons(innerX, buttonsY, innerW,
@@ -312,10 +308,9 @@ namespace ValleyDreams.UI
                 }
             }
 
-            _linesArea = new Rectangle(innerX, y, innerW, Math.Max(LineH, buttonsY - 12 - LineH - y));
-            _visibleLines = Math.Max(1, _linesArea.Height / LineH);
+            _linesArea = new Rectangle(innerX, y, innerW, Math.Max(LineH + 8, _buttonsTop - 12 - y));
+            _visibleLines = Math.Max(1, (_linesArea.Height - 8) / LineH);
             _lineScroll = Math.Clamp(_lineScroll, 0, Math.Max(0, _lines.Count - _visibleLines));
-            _toastPos = new Vector2(innerX, buttonsY - LineH - 4);
 
             populateClickableComponentList();
         }
@@ -380,9 +375,10 @@ namespace ValleyDreams.UI
                     }
 
                     string name = string.IsNullOrWhiteSpace(mod.ModName) ? mod.ModId : mod.ModName;
-                    AddWrapped(font,
-                        mod.IsInstalled ? T("copymodal.safety.mod_ok", new { name }) : T("copymodal.safety.mod_missing", new { name, count = mod.AffectedItemCount }),
-                        mod.IsInstalled ? DreamUiTheme.GreenAction : DreamUiTheme.AmberGold, maxW, 12);
+                    string line = mod.IsInstalled ? T("copymodal.safety.mod_ok", new { name })
+                        : mod.AffectedItemCount > 0 ? T("copymodal.safety.mod_missing", new { name, count = mod.AffectedItemCount })
+                        : T("copymodal.safety.mod_missing_harmless", new { name });
+                    AddWrapped(font, line, mod.IsInstalled ? DreamUiTheme.GreenAction : mod.AffectedItemCount > 0 ? DreamUiTheme.AmberGold : DreamUiTheme.InkSecondary, maxW, 12);
                     shown++;
                 }
             }
@@ -458,14 +454,13 @@ namespace ValleyDreams.UI
                 }
 
                 Game1.playSound(undo.Success ? "reward" : "cancel");
-                ShowToast(undo.SummaryMessage);
+                Tell(undo.SummaryMessage, undo.Success);
             }
             else
             {
                 bool ok = _ctx.Rollback.DiscardRollback(out string message);
-                Game1.addHUDMessage(new HUDMessage(DreamFarmCopyPrecheckService.SanitizePlain(message), ok ? HUDMessage.newQuest_type : HUDMessage.error_type));
                 Game1.playSound(ok ? "coin" : "cancel");
-                ShowToast(message);
+                Tell(message, ok);
             }
 
             // The farm (or the backup state) changed: refresh the precheck before showing the copy layers again
@@ -512,7 +507,7 @@ namespace ValleyDreams.UI
                 if (exterior && !_report.SameFarmType)
                     label += " " + diffSuffix;
                 _layerLabels[i] = DreamUiTheme.TrimEllipsis(font, label, colW - 52);
-                _layerLabelPos[i] = new Vector2(rect.X + 46, rect.Y + (rect.Height - (int)font.MeasureString("Ag").Y) / 2);
+                _layerLabelPos[i] = new Vector2(rect.X + 46, rect.Y + (rect.Height - (int)font.MeasureString("Ag").Y) / 2 + DreamUiTheme.TextDrop);
                 _layerBoxes[i] = new ClickableComponent(rect, "layer" + i) { myID = 8810 + i };
                 SetSnapAuto(_layerBoxes[i]);
             }
@@ -554,13 +549,30 @@ namespace ValleyDreams.UI
 
         private void AddButtons(int x, int y, int innerW, params (int Kind, string Label, bool Disabled, bool Danger)[] specs)
         {
+            const int gap = 10;
             SpriteFont font = Game1.smallFont;
-            int gap = 10;
-            int w = (innerW - gap * (specs.Length - 1)) / specs.Length;
+            var widths = new int[specs.Length];
+            int widest = 0;
             for (int i = 0; i < specs.Length; i++)
             {
-                var rect = new Rectangle(x + i * (w + gap), y, w, BtnH);
-                string label = DreamUiTheme.TrimEllipsis(font, specs[i].Label, w - 16);
+                widths[i] = DreamUiTheme.MeasureButtonWidth(font, specs[i].Label, hasIcon: false, height: BtnH);
+                widest = Math.Max(widest, widths[i]);
+            }
+
+            // All alike while their words fit; otherwise each one as wide as it needs, and in two rows if there is no other way
+            int even = (innerW - gap * (specs.Length - 1)) / specs.Length;
+            if (widest <= even)
+                Array.Fill(widths, even);
+            int[] rows = RowLayout.Split(widths, gap, innerW, minRows: 1, maxRows: 2) ?? new[] { 1, specs.Length };
+            Rectangle[] places = RowLayout.Place(widths, rows, gap, innerW, BtnH, gap);
+            y -= (rows.Length - 1) * (BtnH + gap);
+            _buttonsTop = y;
+
+            for (int i = 0; i < specs.Length; i++)
+            {
+                Rectangle rect = places[i];
+                rect.Offset(x, y);
+                string label = specs[i].Label;
                 bool primary = i == specs.Length - 1;
                 var btn = new ActionButton
                 {
@@ -585,28 +597,10 @@ namespace ValleyDreams.UI
 
         private static List<string> Wrap(SpriteFont font, string text, int maxW)
         {
-            var result = new List<string>();
-            foreach (string paragraph in (text ?? string.Empty).Replace("\r", string.Empty).Split('\n'))
-            {
-                string current = string.Empty;
-                foreach (string word in paragraph.Split(' '))
-                {
-                    string candidate = current.Length == 0 ? word : current + " " + word;
-                    if (current.Length > 0 && font.MeasureString(candidate).X > maxW)
-                    {
-                        result.Add(current);
-                        current = word;
-                    }
-                    else
-                    {
-                        current = candidate;
-                    }
-                }
-
-                result.Add(DreamUiTheme.TrimEllipsis(font, current, maxW));
-            }
-
-            return result;
+            var lines = new List<string>();
+            foreach (string line in DreamUiTheme.WrapLines(font, text, maxW))
+                lines.Add(DreamUiTheme.TrimEllipsis(font, line, maxW));
+            return lines;
         }
 
         private void ResolveIcon(string qid, TextLine line)
@@ -646,7 +640,7 @@ namespace ValleyDreams.UI
         private static Vector2 CenterText(SpriteFont font, string text, Rectangle rect)
         {
             Vector2 sz = font.MeasureString(text);
-            return new Vector2(rect.X + (rect.Width - (int)sz.X) / 2, rect.Y + (rect.Height - (int)sz.Y) / 2);
+            return new Vector2(rect.X + (rect.Width - (int)sz.X) / 2, rect.Y + (rect.Height - (int)sz.Y) / 2 + DreamUiTheme.TextDrop);
         }
 
         private static void SetSnapAuto(ClickableComponent c)
@@ -831,6 +825,7 @@ namespace ValleyDreams.UI
                     return;
                 case ActApply:
                     _confirmStep = true;
+                    _lineScroll = 0;
                     Game1.playSound("bigSelect");
                     break;
                 case ActCancel:
@@ -860,11 +855,10 @@ namespace ValleyDreams.UI
         {
             string source = (_entry.SourceLabel ?? string.Empty) + "/" + System.IO.Path.GetFileName((_entry.FolderPath ?? string.Empty).TrimEnd('/', '\\'));
             bool ok = _ctx.Blueprint.ActivateBlueprint(_snapshot, out string message, new FarmCopyOptions(), _ownsDream, source);
-            Game1.addHUDMessage(new HUDMessage(message, ok ? HUDMessage.newQuest_type : HUDMessage.error_type));
+            Tell(message, ok);
             if (!ok)
             {
                 Game1.playSound("cancel");
-                ShowToast(message);
                 return;
             }
 
@@ -889,6 +883,7 @@ namespace ValleyDreams.UI
 
             _confirmStep = false;
             _lineScroll = 0;
+            DreamNotice.DismissAll(); // the window tells the same, and more
             Game1.playSound(_result.Success ? "reward" : "cancel");
         }
 
@@ -900,8 +895,7 @@ namespace ValleyDreams.UI
             {
                 if (!string.IsNullOrWhiteSpace(text))
                 {
-                    DesktopClipboard.SetText(text);
-                    ok = true;
+                    ok = DeviceClipboard.SetText(text);
                 }
             }
             catch (Exception ex)
@@ -913,14 +907,12 @@ namespace ValleyDreams.UI
                 _ctx.Monitor.Log(text, LogLevel.Info);
 
             Game1.playSound(ok ? "coin" : "cancel");
-            ShowToast(T(ok ? "blueprint.menu.copied_mods" : "blueprint.menu.copy_failed"));
+            Tell(T(ok ? "blueprint.menu.copied_mods" : "blueprint.menu.copy_failed"), ok);
         }
 
-        private void ShowToast(string text)
-        {
-            _toastText = DreamUiTheme.TrimEllipsis(Game1.smallFont, DreamFarmCopyPrecheckService.SanitizePlain(text), width - Pad * 2);
-            _toastTicks = 200;
-        }
+        /// <summary>v1.4.2: said on the ribbon over the window; the line that did it before cut whatever was long.</summary>
+        private static void Tell(string text, bool good) =>
+            DreamNotice.Show(DreamFarmCopyPrecheckService.SanitizePlain(text), good ? HUDMessage.newQuest_type : HUDMessage.error_type);
 
         private void Close(bool backToParent)
         {
@@ -928,13 +920,6 @@ namespace ValleyDreams.UI
             if (!backToParent && _parent is DreamAlbumMenu album)
                 album.RestorePreviewedMusicIfNeeded();
             Game1.activeClickableMenu = backToParent && _parent != null ? _parent : null;
-        }
-
-        public override void update(GameTime time)
-        {
-            base.update(time);
-            if (_toastTicks > 0)
-                _toastTicks--;
         }
 
         public override void gameWindowSizeChanged(Rectangle oldBounds, Rectangle newBounds)
@@ -960,7 +945,12 @@ namespace ValleyDreams.UI
             b.DrawString(font, _titleText, _titlePos, DreamUiTheme.InkPrimary, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
 
             b.Draw(Game1.staminaRect, _compatPill, _compatColor);
-            b.DrawString(font, _compatText, _compatPos, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
+            _v.X = _compatPill.X + 12;
+            for (int i = 0; i < _compatLines.Count; i++)
+            {
+                _v.Y = _compatPill.Y + 5 + i * LineH;
+                b.DrawString(font, _compatLines[i], _v, Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
+            }
 
             int mx = Game1.getMouseX(ui_scale: true);
             int my = Game1.getMouseY(ui_scale: true);
@@ -987,9 +977,6 @@ namespace ValleyDreams.UI
                 b.Draw(Game1.staminaRect, br, btn.Disabled ? DreamUiTheme.ParchmentSecondary : (hover ? btn.HoverBackground : btn.Background));
                 b.DrawString(font, btn.Label, btn.LabelPos, btn.Disabled ? DreamUiTheme.InkSecondary : Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
             }
-
-            if (_toastTicks > 0)
-                b.DrawString(font, _toastText, _toastPos, DreamUiTheme.TealAction, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
 
             base.draw(b);
             drawMouse(b);
@@ -1036,7 +1023,7 @@ namespace ValleyDreams.UI
                 if (line.Icon != null && !line.Icon.IsDisposed)
                 {
                     _r.X = _linesArea.X + 8;
-                    _r.Y = y;
+                    _r.Y = y + (LineH - 22) / 2;
                     _r.Width = 22;
                     _r.Height = 22;
                     b.Draw(line.Icon, _r, line.IconSource, Color.White);

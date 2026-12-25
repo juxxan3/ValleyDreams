@@ -40,8 +40,67 @@ namespace ValleyDreams.UI
         /// <summary>v1.3.1: neutral pill for unknown data (farm map not recorded / cloud stub not downloaded).</summary>
         public static readonly Color NeutralGray = new(0x7D, 0x77, 0x6E);
 
+        /// <summary>v1.4.2: Korean letters hang high in their line; this many pixels put them back in the middle of a button.</summary>
+        public static int TextDrop => LocalizedContentManager.CurrentLanguageCode == LocalizedContentManager.LanguageCode.ko ? 3 : 0;
+
+        /// <summary>v1.4.2: distance between two lines written one by one. The Korean font asks for 44 px and its letters take 32.</summary>
+        public static int LineHeight => Math.Min(Game1.smallFont.LineSpacing, 36);
+
+        /// <summary>v1.4.2: room for a caption, tails included, over the frame of its control.</summary>
+        public static int CaptionHeight => LineHeight + 4;
+
+        /// <summary>v1.4.2: the lines a text takes at this width, in any language (Chinese and Japanese have no spaces to split by).</summary>
+        public static string[] WrapLines(SpriteFont font, string? text, int maxWidth)
+        {
+            font = DreamLettering.For(font, text);
+            int room = Math.Max(40, maxWidth);
+            string[] lines = SplitLines(font, text, room);
+
+            // The game adds the letters up one by one, and in Chinese and Japanese a line may end some pixels past the limit
+            for (int tries = 0; tries < 3; tries++)
+            {
+                float widest = 0f;
+                foreach (string line in lines)
+                    widest = Math.Max(widest, font.MeasureString(line).X);
+                if (widest <= maxWidth || room <= 40)
+                    break;
+
+                room = Math.Max(40, room - (int)Math.Ceiling(widest - maxWidth) - 2);
+                lines = SplitLines(font, text, room);
+            }
+
+            return lines;
+        }
+
+        private static string[] SplitLines(SpriteFont font, string? text, int width)
+        {
+            string[] lines = Game1.parseText(text ?? string.Empty, font, width).Replace("\r", string.Empty).Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+                lines[i] = lines[i].TrimEnd();
+            return lines;
+        }
+
+        /// <summary>v1.4.2: the lines of a list such as "Buildings: 4 - Crops: 0": no item is split between two of them.</summary>
+        public static string[] WrapItems(SpriteFont font, string text, int maxWidth)
+        {
+            const string separator = " - ";
+            font = DreamLettering.For(font, text);
+            var lines = new List<string>();
+            foreach (string item in text.Split(separator))
+            {
+                string joined = lines.Count > 0 ? lines[^1] + separator + item : item;
+                if (lines.Count > 0 && font.MeasureString(joined).X <= maxWidth)
+                    lines[^1] = joined;
+                else
+                    lines.Add(item);
+            }
+
+            return lines.ToArray();
+        }
+
         public static int MeasureButtonWidth(SpriteFont font, string label, bool hasIcon, int height = 38, int horizontalPad = 24)
         {
+            font = DreamLettering.For(font, label);
             int iconSize = height >= 34 ? 16 : 14;
             int textW = string.IsNullOrEmpty(label) ? 0 : (int)Math.Ceiling(font.MeasureString(label).X);
             int iconGap = hasIcon && textW > 0 ? 6 : 0;
@@ -60,13 +119,15 @@ namespace ValleyDreams.UI
             if (string.IsNullOrEmpty(text))
                 return;
 
+            bool isLarge = ReferenceEquals(font, Game1.dialogueFont);
+            font = DreamLettering.For(font, text);
             var snapped = new Vector2((int)Math.Round(pos.X), (int)Math.Round(pos.Y));
             if (darkShadowForLightText || (color.R > 200 && color.G > 200 && color.B > 200))
             {
                 b.DrawString(font, text, snapped + new Vector2(1f, 1f), Color.Black * (0.40f * (color.A / 255f)), 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
                 b.DrawString(font, text, snapped, color, 0f, Vector2.Zero, 1f, SpriteEffects.None, 0f);
             }
-            else if (ReferenceEquals(font, Game1.dialogueFont) && color.A >= 250)
+            else if (isLarge && color.A >= 250)
             {
                 Utility.drawTextWithShadow(b, text, font, snapped, color);
             }
@@ -132,7 +193,8 @@ namespace ValleyDreams.UI
             DreamIconKind? icon = null,
             float textScale = 1f,
             bool iconOnRight = false,
-            Color? iconTintOverride = null)
+            Color? iconTintOverride = null,
+            int iconPixels = 0)
         {
             if (rect.Width <= 4 || rect.Height <= 4)
                 return;
@@ -180,11 +242,11 @@ namespace ValleyDreams.UI
                 b.Draw(Game1.staminaRect, new Rectangle(rect.X + 4, rect.Bottom - 4, rect.Width - 8, 4), GoldAccent);
             }
 
-            int iconSize = rect.Height >= 34 ? 16 : 14;
+            int iconSize = iconPixels > 0 ? iconPixels : rect.Height >= 34 ? 16 : 14;
             int iconGap = icon.HasValue && !string.IsNullOrWhiteSpace(label) ? 6 : 0;
             int iconW = icon.HasValue ? iconSize + iconGap : 0;
 
-            float availTextW = Math.Max(8f, (rect.Width - 12 - iconW) / effectiveScale);
+            float availTextW = Math.Max(8f, (rect.Width - 8 - iconW) / effectiveScale);
             string fitted = TrimEllipsis(font, label, availTextW);
             Vector2 textSz = string.IsNullOrEmpty(fitted) ? Vector2.Zero : font.MeasureString(fitted) * effectiveScale;
 
@@ -204,7 +266,7 @@ namespace ValleyDreams.UI
 
             if (!string.IsNullOrEmpty(fitted))
             {
-                int textY = (int)Math.Round(rect.Y + (rect.Height - textSz.Y) / 2f);
+                int textY = (int)Math.Round(rect.Y + (rect.Height - textSz.Y) / 2f) + TextDrop;
                 bool lightFg = fg.R > 200 && fg.G > 200 && fg.B > 200;
                 DrawCrispText(b, font, fitted, new Vector2(startX, textY), fg, darkShadowForLightText: lightFg);
                 startX += (int)Math.Ceiling(textSz.X) + iconGap;
@@ -277,6 +339,7 @@ namespace ValleyDreams.UI
             if (string.IsNullOrWhiteSpace(text) || bounds.Width <= 16 || bounds.Height <= 8)
                 return 0f;
 
+            font = DreamLettering.For(font, text);
             float effectiveScale = Math.Max(1f, scale);
             int wrapWidth = Math.Max(40, (int)(bounds.Width / effectiveScale));
             string parsed = Game1.parseText(text, font, wrapWidth);
@@ -370,6 +433,7 @@ namespace ValleyDreams.UI
             if (maxWidth <= 18f)
                 return text;
 
+            font = DreamLettering.For(font, text);
             int quantizedWidth = (int)MathF.Floor(maxWidth);
             var key = (font, text, quantizedWidth);
             if (TrimCache.TryGetValue(key, out string? cached))

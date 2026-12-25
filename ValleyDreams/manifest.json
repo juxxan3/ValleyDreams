@@ -1,8 +1,8 @@
 {
   "Name": "Valley Dreams",
   "Author": "Juxxan3",
-  "Version": "1.4.0",
-  "Description": "Visit other players' farms and interiors via Dream Codes (VD-XXXX-XXXX) with customizable Dream Cards, custom music, host companions, and Free Decor Mode.",
+  "Version": "2.0.0",
+  "Description": "Fall asleep, watch another player's farm being painted in watercolour around you, and walk into it. Dream Codes (VD-XXXX-XXXX), an easel, a dream journal of postcards, paintings for your walls, farm blueprints and Free Decor Mode.",
   "UniqueID": "Juxxan3.ValleyDreams",
   "EntryDll": "ValleyDreams.dll",
   "MinimumApiVersion": "4.0.0",

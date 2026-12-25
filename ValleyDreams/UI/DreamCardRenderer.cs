@@ -261,6 +261,15 @@ namespace ValleyDreams.UI
             else
             {
                 b.Draw(Game1.staminaRect, bounds, Color.Lerp(palette.Background, palette.OuterFrame, 0.22f));
+
+                // A small photo has its badges above and below and no room for words in between
+                if (bounds.Height < 124)
+                {
+                    int icon = Math.Clamp((bounds.Height - 8) / 10, 2, 5) * 10;
+                    DreamPixelIcons.Draw(b, DreamIconKind.Camera, new Rectangle(bounds.Center.X - icon / 2, bounds.Center.Y - icon / 2, icon, icon), palette.BodyColor * 0.4f);
+                    return;
+                }
+
                 var textBounds = new Rectangle(bounds.X + 10, bounds.Y + Math.Max(10, bounds.Height / 2 - 26), bounds.Width - 20, bounds.Height - 20);
                 DreamUiTheme.DrawWrappedText(b, Game1.smallFont, noPreviewText, textBounds, palette.BodyColor, maxLines: 3, scale: 1f);
             }
@@ -272,11 +281,24 @@ namespace ValleyDreams.UI
             b.Draw(Game1.staminaRect, new Rectangle(bounds.X - 1, bounds.Y - 1, bounds.Width + 2, bounds.Height + 2), palette.OuterFrame);
             b.Draw(Game1.staminaRect, bounds, palette.CodeRibbonBg);
 
-            string fitted = TrimText(Game1.smallFont, dreamCode, (int)((bounds.Width - 10) / effectiveScale));
-            Vector2 sz = Game1.smallFont.MeasureString(fitted) * effectiveScale;
-            int tx = (int)Math.Round(bounds.X + (bounds.Width - sz.X) / 2f);
-            int ty = (int)Math.Round(bounds.Y + (bounds.Height - sz.Y) / 2f);
-            DreamUiTheme.DrawCrispText(b, Game1.smallFont, fitted, new Vector2(tx, ty), palette.CodeRibbonText);
+            // A code is there to be shared, so it is never cut: its letters come closer together where the font sets them far apart
+            SpriteFont font = Game1.smallFont;
+            float spacing = font.Spacing;
+            float excess = font.MeasureString(dreamCode).X * effectiveScale - (bounds.Width - 10);
+            if (excess > 0 && dreamCode.Length > 1)
+                font.Spacing = spacing - Math.Min(6f, (float)Math.Ceiling(excess / (dreamCode.Length - 1)));
+
+            try
+            {
+                Vector2 sz = font.MeasureString(dreamCode) * effectiveScale;
+                int tx = (int)Math.Round(bounds.X + (bounds.Width - sz.X) / 2f);
+                int ty = (int)Math.Round(bounds.Y + (bounds.Height - sz.Y) / 2f) + DreamUiTheme.TextDrop;
+                DreamUiTheme.DrawCrispText(b, font, dreamCode, new Vector2(tx, ty), palette.CodeRibbonText);
+            }
+            finally
+            {
+                font.Spacing = spacing;
+            }
         }
 
         public static int DrawTagChips(
@@ -313,7 +335,7 @@ namespace ValleyDreams.UI
                 b.Draw(Game1.staminaRect, rect, palette.TagBg);
 
                 int tx = (int)Math.Round(rect.X + (rect.Width - sz.X) / 2f);
-                int ty = (int)Math.Round(rect.Y + (rect.Height - sz.Y) / 2f);
+                int ty = (int)Math.Round(rect.Y + (rect.Height - sz.Y) / 2f) + DreamUiTheme.TextDrop;
                 DreamUiTheme.DrawCrispText(b, Game1.smallFont, label, new Vector2(tx, ty), palette.TagText);
 
                 curX += chipW + 6;

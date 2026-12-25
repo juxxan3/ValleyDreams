@@ -36,25 +36,21 @@ namespace ValleyDreams.Services
         private readonly Func<DreamConfig> _getConfig;
         private readonly FreeDecorCatalog _catalog;
         private readonly DreamAtomicDataStore _dataStore;
+        private readonly WallPaintingService _paintings;
 
         private readonly List<FreeDecorPlacement> _placements = new();
+        private readonly List<FreeDecorPlacement> _hungPaintings = new();
         private readonly List<UndoAction> _undoStack = new();
+        private bool _isActive;
+        private HeldOrnament? _heldBefore;
 
-        private string? _loadedSaveKey;
+        private string? _loadedFilePath;
         private int _scaleIndex = 1; // 1.0f default
         private string? _locatedPlacementId;
         private ulong _locateExpireTick;
 
-        // Interactive HUD toolbar buttons
-        private Rectangle _btnCatalogBounds;
-        private Rectangle _btnEraserBounds;
-        private Rectangle _btnListBounds;
-        private Rectangle _btnGridBounds;
-        private Rectangle _btnFlipBounds;
-        private Rectangle _btnScaleBounds;
-        private Rectangle _btnLayerBounds;
-        private Rectangle _btnUndoBounds;
-        private Rectangle _btnExitBounds;
+        /// <summary>The tools of the F7 bar, in the order they are drawn.</summary>
+        private enum HudTool { Catalog, Eraser, List, Grid, Flip, Scale, Layer, Undo, Exit }
 
         // v1.3.2 (B12/B14): precomputed F7 HUD layout cache (zero MeasureString/LINQ/Translation per frame)
         private sealed class HudBtnSlot
@@ -62,10 +58,13 @@ namespace ValleyDreams.Services
             public Rectangle Bounds;
             public string Label = string.Empty;
             public string Tooltip = string.Empty;
+            public DreamIconKind Icon;
             public ButtonStyle Style;
             public bool Selected;
             public bool Disabled;
         }
+
+        private const int HudIconPx = 20;
 
         private readonly HudBtnSlot[] _hudButtons =
         {
@@ -86,6 +85,7 @@ namespace ValleyDreams.Services
         private int _hudCachePlacementsCount;
         private int _hudCacheDataVersion;
         private string _hudCacheLocKey = string.Empty;
+        private int _hudCacheTop;
 
         private Rectangle _hudBarRect;
         private Rectangle _hudModePillRect;
@@ -102,7 +102,16 @@ namespace ValleyDreams.Services
         /// <summary>Raised after any FreeDecor placement change is persisted (used by the Ghost Blueprint debounce).</summary>
         public event Action? PlacementsChanged;
 
-        public bool IsActive { get; private set; }
+        public bool IsActive
+        {
+            get => _isActive;
+            private set
+            {
+                _isActive = value;
+                if (!value)
+                    PutPaintingDown();
+            }
+        }
 
         public bool IsEraserMode { get; set; }
 
@@ -123,13 +132,26 @@ namespace ValleyDreams.Services
 
         public FreeDecorCatalog Catalog => _catalog;
 
-        public FreeDecorService(IModHelper helper, IMonitor monitor, Func<DreamConfig> getConfig, FreeDecorCatalog catalog)
+        /// <summary>v2.0.0: the paintings of the dream journal that can be hung as one more ornament.</summary>
+        public WallPaintingService Paintings => _paintings;
+
+        /// <summary>v1.4.2: first free row under the F7 bar, for whatever is drawn below it.</summary>
+        public int HudBarBottom => IsHanging ? HudBarTop() : _hudBarRect.Bottom;
+
+        /// <summary>v2.0.0: the player holds a painting and looks for its place on the wall.</summary>
+        public bool IsHanging => _heldBefore != null;
+
+        /// <summary>v1.4.2: the pointer is on the F7 bar, so it points at no spot of the map.</summary>
+        public bool IsCursorOnHudBar => _hudBarRect.Contains(Game1.getMouseX(ui_scale: true), Game1.getMouseY(ui_scale: true));
+
+        public FreeDecorService(IModHelper helper, IMonitor monitor, Func<DreamConfig> getConfig, FreeDecorCatalog catalog, DreamAtomicDataStore dataStore, WallPaintingService paintings)
         {
+            _paintings = paintings;
             _helper = helper;
             _monitor = monitor;
             _getConfig = getConfig;
             _catalog = catalog;
-            _dataStore = new DreamAtomicDataStore(helper, monitor);
+            _dataStore = dataStore;
         }
 
         public void LoadForCurrentSave()
@@ -140,17 +162,18 @@ namespace ValleyDreams.Services
             _locateExpireTick = 0;
             _undoStack.Clear();
             _placements.Clear();
+            _hungPaintings.Clear();
             _catalog.Invalidate();
 
-            string? relPath = GetSaveDataRelativePath();
-            if (string.IsNullOrWhiteSpace(relPath))
+            string? path = DecorFilePath;
+            if (path == null)
                 return;
 
-            _loadedSaveKey = relPath;
+            _loadedFilePath = path;
+            string fileName = System.IO.Path.GetFileName(path);
             try
             {
-                string fullPath = System.IO.Path.Combine(_helper.DirectoryPath, relPath.Replace('/', System.IO.Path.DirectorySeparatorChar));
-                FreeDecorSaveFile? loaded = _dataStore.TryRead<FreeDecorSaveFile>(fullPath);
+                FreeDecorSaveFile? loaded = _dataStore.TryRead<FreeDecorSaveFile>(path);
                 if (loaded?.Placements != null)
                 {
                     foreach (FreeDecorPlacement p in loaded.Placements)
@@ -160,12 +183,14 @@ namespace ValleyDreams.Services
                     }
                 }
 
-                _monitor.Log($"[ValleyDreams] Loaded {_placements.Count} FreeDecor item(s) from {relPath}.", LogLevel.Debug);
+                _monitor.Log($"[ValleyDreams] Loaded {_placements.Count} FreeDecor item(s) from {fileName}.", LogLevel.Debug);
             }
             catch (Exception ex)
             {
-                _monitor.Log($"[ValleyDreams] Could not load FreeDecor save '{relPath}': {ex.Message}", LogLevel.Warn);
+                _monitor.Log($"[ValleyDreams] Could not load FreeDecor save '{fileName}': {ex.Message}", LogLevel.Warn);
             }
+
+            ListHungPaintings();
         }
 
         public void UnloadOnTitle()
@@ -176,13 +201,85 @@ namespace ValleyDreams.Services
             _locateExpireTick = 0;
             _undoStack.Clear();
             _placements.Clear();
-            _loadedSaveKey = null;
+            _hungPaintings.Clear();
+            _loadedFilePath = null;
         }
 
         public void Deactivate()
         {
             IsActive = false;
             IsEraserMode = false;
+        }
+
+        /// <summary>v2.0.0: the player comes from the journal with a painting under the arm; the next click hangs it.</summary>
+        public void StartHanging(DreamPostcard card)
+        {
+            if (!Context.IsWorldReady || GetEditableLocationKey(Game1.currentLocation) == null)
+            {
+                DreamNotice.Show(_helper.Translation.Get("journal.hang_where"), HUDMessage.error_type);
+                return;
+            }
+
+            _heldBefore ??= new HeldOrnament(SelectedQualifiedItemId, LayerMode, Flipped, ElevationPx);
+            SelectedQualifiedItemId = WallPaintingService.ItemIdOf(card);
+            LayerMode = "tabletop";
+            Flipped = false;
+            ElevationPx = 0;
+            IsActive = true;
+            IsEraserMode = false;
+            PlaySafeSound("bigSelect", "smallSelect");
+        }
+
+        /// <summary>v2.0.0: a page was torn out of the journal: its painting comes off the walls of this save.</summary>
+        public void TakeDown(DreamPostcard card)
+        {
+            string itemId = WallPaintingService.ItemIdOf(card);
+            _undoStack.RemoveAll(step => step.Snapshot.QualifiedItemId == itemId);
+            if (_placements.RemoveAll(p => p.QualifiedItemId == itemId) > 0)
+                SaveToDisk();
+        }
+
+        /// <summary>v2.0.0: the painting the player is looking at from close by, if any.</summary>
+        public DreamPostcard? FindPaintingInReach()
+        {
+            if (_hungPaintings.Count == 0 || GetEditableLocationKey(Game1.currentLocation) is not { } here)
+                return null;
+
+            Point cursor = new(Game1.getMouseX(ui_scale: false) + Game1.viewport.X, Game1.getMouseY(ui_scale: false) + Game1.viewport.Y);
+            Point feet = Game1.player.StandingPixel;
+            var ahead = new Rectangle(feet.X - 8, feet.Y - 260, 16, 230);
+            bool isLookingUp = Game1.player.FacingDirection == 0 && Game1.options.gamepadControls;
+            foreach (FreeDecorPlacement hung in _hungPaintings)
+            {
+                if (!string.Equals(hung.LocationKey, here, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                Rectangle area = _paintings.AreaOf(hung);
+                bool isClose = feet.X > area.Left - 150 && feet.X < area.Right + 150 && feet.Y > area.Top - 100 && feet.Y < area.Bottom + 270;
+                if (isClose && (area.Contains(cursor) || (isLookingUp && area.Intersects(ahead))) && _paintings.CardOf(hung.QualifiedItemId) is { } card)
+                    return card;
+            }
+
+            return null;
+        }
+
+        /// <summary>The hand goes back to the ornament it held before the painting.</summary>
+        private void PutPaintingDown()
+        {
+            if (_heldBefore is not { } before)
+                return;
+
+            _heldBefore = null;
+            SelectedQualifiedItemId = before.ItemId;
+            LayerMode = before.LayerMode;
+            Flipped = before.IsFlipped;
+            ElevationPx = before.Elevation;
+        }
+
+        private void ListHungPaintings()
+        {
+            _hungPaintings.Clear();
+            _hungPaintings.AddRange(_placements.Where(p => WallPaintingService.IsPainting(p.QualifiedItemId)));
         }
 
         public bool ToggleMode()
@@ -194,7 +291,7 @@ namespace ValleyDreams.Services
             {
                 IsActive = false;
                 IsEraserMode = false;
-                Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("decor.mode.disabled_in_tour"), HUDMessage.error_type));
+                DreamNotice.Show(_helper.Translation.Get("decor.mode.disabled_in_tour"), HUDMessage.error_type);
                 return false;
             }
 
@@ -203,21 +300,21 @@ namespace ValleyDreams.Services
                 IsActive = false;
                 IsEraserMode = false;
                 PlaySafeSound("bigDeSelect", "smallSelect");
-                Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("decor.mode.off"), HUDMessage.newQuest_type));
+                DreamNotice.Show(_helper.Translation.Get("decor.mode.off"), HUDMessage.newQuest_type);
                 return false;
             }
 
             string? locKey = GetEditableLocationKey(Game1.currentLocation);
             if (string.IsNullOrWhiteSpace(locKey))
             {
-                Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("decor.mode.invalid_location"), HUDMessage.error_type));
+                DreamNotice.Show(_helper.Translation.Get("decor.mode.invalid_location"), HUDMessage.error_type);
                 return false;
             }
 
             IsActive = true;
             IsEraserMode = false;
             PlaySafeSound("bigSelect", "smallSelect");
-            Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("decor.mode.on"), HUDMessage.newQuest_type));
+            DreamNotice.Show(_helper.Translation.Get("decor.mode.on"), HUDMessage.newQuest_type);
             return true;
         }
 
@@ -227,6 +324,8 @@ namespace ValleyDreams.Services
                 return;
 
             IsEraserMode = false;
+            PutPaintingDown();
+            DreamNotice.DismissAll();
             Game1.activeClickableMenu = new FreeDecorPaletteMenu(_helper, _catalog, this);
         }
 
@@ -235,6 +334,7 @@ namespace ValleyDreams.Services
             if (!Context.IsWorldReady || IsInTourLocation(Game1.currentLocation))
                 return;
 
+            DreamNotice.DismissAll();
             Game1.activeClickableMenu = new FreeDecorInspectorMenu(_helper, this);
         }
 
@@ -262,10 +362,11 @@ namespace ValleyDreams.Services
             if (string.IsNullOrWhiteSpace(locationKey))
                 return new List<FreeDecorPlacement>();
 
+            // The paintings stay out: they are made of pictures that only this computer has
             var result = new List<FreeDecorPlacement>();
             foreach (FreeDecorPlacement p in _placements)
             {
-                if (string.Equals(p.LocationKey, locationKey, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(p.LocationKey, locationKey, StringComparison.OrdinalIgnoreCase) && !WallPaintingService.IsPainting(p.QualifiedItemId))
                     result.Add(ClonePlacement(p));
             }
             return result;
@@ -291,7 +392,7 @@ namespace ValleyDreams.Services
                 return 0;
 
             int maxCap = Math.Clamp(_getConfig().MaxFreeDecorPerLocation, 20, 1000);
-            _placements.RemoveAll(p => string.Equals(p.LocationKey, locationKey, StringComparison.OrdinalIgnoreCase));
+            _placements.RemoveAll(p => string.Equals(p.LocationKey, locationKey, StringComparison.OrdinalIgnoreCase) && !WallPaintingService.IsPainting(p.QualifiedItemId));
 
             int imported = 0;
             if (incoming != null)
@@ -363,7 +464,7 @@ namespace ValleyDreams.Services
             if (removed > 0)
             {
                 SaveToDisk();
-                Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("decor.cleared", new { count = removed }), HUDMessage.newQuest_type));
+                DreamNotice.Show(_helper.Translation.Get("decor.cleared", new { count = removed }), HUDMessage.newQuest_type);
             }
 
             return removed;
@@ -417,6 +518,12 @@ namespace ValleyDreams.Services
 
                 Vector2 center = new(p.WorldX, p.WorldY - p.ElevationPx);
                 float dist = Vector2.Distance(rawCursorWorld, center);
+                if (WallPaintingService.IsPainting(p.QualifiedItemId))
+                {
+                    // A painting is taken by any spot of it, but what stands in front of it goes first
+                    dist = _paintings.AreaOf(p).Contains((int)rawCursorWorld.X, (int)rawCursorWorld.Y) ? Math.Min(dist, radius * 0.95f) : float.MaxValue;
+                }
+
                 if (dist <= bestDist)
                 {
                     bestDist = dist;
@@ -451,6 +558,19 @@ namespace ValleyDreams.Services
             {
                 _helper.Input.Suppress(e.Button);
                 ToggleMode();
+                return true;
+            }
+
+            if (IsHanging && e.Button is SButton.Tab or SButton.X or SButton.L or SButton.V or SButton.MouseRight)
+            {
+                // The painting goes back into the journal; the rest of the tools have nothing to do with it
+                _helper.Input.Suppress(e.Button);
+                if (e.Button == SButton.MouseRight)
+                {
+                    PlaySafeSound("bigDeSelect", "smallSelect");
+                    Deactivate();
+                }
+
                 return true;
             }
 
@@ -539,7 +659,8 @@ namespace ValleyDreams.Services
             if (e.Button == SButton.MouseRight)
             {
                 _helper.Input.Suppress(e.Button);
-                TryRemoveAtCursor();
+                if (!IsCursorOnHudBar)
+                    TryRemoveAtCursor();
                 return true;
             }
 
@@ -552,70 +673,71 @@ namespace ValleyDreams.Services
             return false;
         }
 
+        /// <summary>A click anywhere on the bar belongs to the bar: a near miss between two buttons must not drop an ornament under it.</summary>
         private bool HandleHudToolbarClick(int mx, int my)
         {
-            if (_btnCatalogBounds.Contains(mx, my))
+            if (!_hudBarRect.Contains(mx, my))
+                return false;
+
+            for (int i = 0; i < _hudButtons.Length; i++)
             {
-                PlaySafeSound("bigSelect", "smallSelect");
-                OpenPaletteMenu();
-                return true;
+                if (_hudButtons[i].Bounds.Contains(mx, my))
+                {
+                    UseHudTool((HudTool)i);
+                    break;
+                }
             }
 
-            if (_btnEraserBounds.Contains(mx, my))
-            {
-                IsEraserMode = !IsEraserMode;
-                PlaySafeSound("shwip", "smallSelect");
-                return true;
-            }
+            return true;
+        }
 
-            if (_btnListBounds.Contains(mx, my))
+        private void UseHudTool(HudTool tool)
+        {
+            switch (tool)
             {
-                PlaySafeSound("bigSelect", "smallSelect");
-                OpenInspectorMenu();
-                return true;
-            }
+                case HudTool.Catalog:
+                    PlaySafeSound("bigSelect", "smallSelect");
+                    OpenPaletteMenu();
+                    break;
 
-            if (_btnGridBounds.Contains(mx, my))
-            {
-                SnapToGrid16 = !SnapToGrid16;
-                PlaySafeSound("smallSelect", "shwip");
-                return true;
-            }
+                case HudTool.Eraser:
+                    IsEraserMode = !IsEraserMode;
+                    PlaySafeSound("shwip", "smallSelect");
+                    break;
 
-            if (_btnFlipBounds.Contains(mx, my))
-            {
-                Flipped = !Flipped;
-                PlaySafeSound("shwip", "smallSelect");
-                return true;
-            }
+                case HudTool.List:
+                    PlaySafeSound("bigSelect", "smallSelect");
+                    OpenInspectorMenu();
+                    break;
 
-            if (_btnScaleBounds.Contains(mx, my))
-            {
-                _scaleIndex = (_scaleIndex + 1) % ScaleSteps.Length;
-                PlaySafeSound("smallSelect", "shwip");
-                return true;
-            }
+                case HudTool.Grid:
+                    SnapToGrid16 = !SnapToGrid16;
+                    PlaySafeSound("smallSelect", "shwip");
+                    break;
 
-            if (_btnLayerBounds.Contains(mx, my))
-            {
-                LayerMode = LayerMode == "tabletop" ? "ground" : "tabletop";
-                PlaySafeSound("smallSelect", "shwip");
-                return true;
-            }
+                case HudTool.Flip:
+                    Flipped = !Flipped;
+                    PlaySafeSound("shwip", "smallSelect");
+                    break;
 
-            if (_btnUndoBounds.Contains(mx, my))
-            {
-                PerformUndo();
-                return true;
-            }
+                case HudTool.Scale:
+                    _scaleIndex = (_scaleIndex + 1) % ScaleSteps.Length;
+                    PlaySafeSound("smallSelect", "shwip");
+                    break;
 
-            if (_btnExitBounds.Contains(mx, my))
-            {
-                ToggleMode();
-                return true;
-            }
+                case HudTool.Layer:
+                    LayerMode = LayerMode == "tabletop" ? "ground" : "tabletop";
+                    PlaySafeSound("smallSelect", "shwip");
+                    break;
 
-            return false;
+                case HudTool.Undo:
+                    PerformUndo();
+                    break;
+
+                case HudTool.Exit:
+                    ToggleMode();
+                    break;
+            }
         }
 
         private void TryPlaceAtCursor()
@@ -630,16 +752,17 @@ namespace ValleyDreams.Services
             if (currentCount >= maxCap)
             {
                 PlaySafeSound("cancel", "dwop");
-                Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("decor.limit_reached", new { max = maxCap }), HUDMessage.error_type));
+                DreamNotice.Show(_helper.Translation.Get("decor.limit_reached", new { max = maxCap }), HUDMessage.error_type);
                 return;
             }
 
-            if (string.Equals(cfg.FreeDecorEconomyMode, "GoldCost", StringComparison.OrdinalIgnoreCase))
+            bool isPainting = WallPaintingService.IsPainting(SelectedQualifiedItemId);
+            if (!isPainting && string.Equals(cfg.FreeDecorEconomyMode, "GoldCost", StringComparison.OrdinalIgnoreCase))
             {
                 if (Game1.player.Money < GoldCostPerItem)
                 {
                     PlaySafeSound("cancel", "dwop");
-                    Game1.addHUDMessage(new HUDMessage(_helper.Translation.Get("decor.not_enough_gold", new { cost = GoldCostPerItem }), HUDMessage.error_type));
+                    DreamNotice.Show(_helper.Translation.Get("decor.not_enough_gold", new { cost = GoldCostPerItem }), HUDMessage.error_type);
                     return;
                 }
 
@@ -663,7 +786,17 @@ namespace ValleyDreams.Services
             _placements.Add(placed);
             PushUndo(new UndoAction { WasPlacement = true, Snapshot = ClonePlacement(placed) });
             SaveToDisk();
-            PlaySafeSound("woodyStep", "pickUpItem");
+            if (!isPainting)
+            {
+                PlaySafeSound("woodyStep", "pickUpItem");
+                return;
+            }
+
+            // One nail, one painting: there is nothing else to place
+            string? farm = _paintings.CardOf(placed.QualifiedItemId)?.FarmName;
+            Deactivate();
+            PlaySafeSound("hammer", "woodyStep");
+            DreamNotice.Show(_helper.Translation.Get("decor.painting.hung", new { farm }), HUDMessage.newQuest_type);
         }
 
         private void TryRemoveAtCursor()
@@ -714,9 +847,11 @@ namespace ValleyDreams.Services
             int vw = Game1.uiViewport.Width;
             LocalizedContentManager.LanguageCode lang = LocalizedContentManager.CurrentLanguageCode;
             int maxPerLoc = _getConfig().MaxFreeDecorPerLocation;
+            int barY = HudBarTop();
 
             if (_hudCacheValid &&
                 _hudCacheViewportW == vw &&
+                _hudCacheTop == barY &&
                 _hudCacheLang == lang &&
                 _hudCacheEraser == IsEraserMode &&
                 _hudCacheSnap == SnapToGrid16 &&
@@ -735,6 +870,7 @@ namespace ValleyDreams.Services
 
             _hudCacheValid = true;
             _hudCacheViewportW = vw;
+            _hudCacheTop = barY;
             _hudCacheLang = lang;
             _hudCacheEraser = IsEraserMode;
             _hudCacheSnap = SnapToGrid16;
@@ -748,60 +884,64 @@ namespace ValleyDreams.Services
             _hudCacheDataVersion = _hudDataVersion;
             _hudCacheLocKey = locKey;
 
-            ParsedItemData itemData = ItemRegistry.GetDataOrErrorItem(SelectedQualifiedItemId);
+            bool isPainting = WallPaintingService.IsPainting(SelectedQualifiedItemId);
+            ParsedItemData? itemData = isPainting ? null : ItemRegistry.GetDataOrErrorItem(SelectedQualifiedItemId);
             string itemName = itemData?.DisplayName ?? SelectedQualifiedItemId;
 
-            string txtCatalog = _helper.Translation.Get("decor.hud.catalog").ToString();
-            string txtEraser = _helper.Translation.Get("decor.hud.eraser").ToString();
-            string txtList = _helper.Translation.Get("decor.hud.list").ToString();
-            string txtGrid = _helper.Translation.Get(SnapToGrid16 ? "decor.hud.grid_snap" : "decor.hud.grid_free").ToString();
-            string txtFlip = _helper.Translation.Get("decor.hud.flip").ToString();
-            string txtScale = _helper.Translation.Get("decor.hud.scale", new { scale = CurrentScale.ToString("0.##") }).ToString();
-            string txtLayer = _helper.Translation.Get(LayerMode == "tabletop" ? "decor.hud.layer_tabletop" : "decor.hud.layer_ground").ToString();
-            string txtUndo = _helper.Translation.Get("decor.hud.undo").ToString();
-            string txtExit = _helper.Translation.Get("decor.hud.exit").ToString();
-
-            const int gap = 6;
-            static int CalcW(string s) => Math.Max(64, (int)Math.Ceiling(Game1.smallFont.MeasureString(s).X) + 18);
-
-            int[] widths =
+            void SetSlot(HudTool tool, DreamIconKind icon, string labelKey, ButtonStyle style, bool selected, bool disabled, string tipKey, object? tokens = null)
             {
-                CalcW(txtCatalog),
-                CalcW(txtEraser),
-                CalcW(txtList),
-                CalcW(txtGrid),
-                CalcW(txtFlip),
-                CalcW(txtScale),
-                CalcW(txtLayer),
-                CalcW(txtUndo),
-                CalcW(txtExit)
-            };
+                HudBtnSlot s = _hudButtons[(int)tool];
+                s.Icon = icon;
+                s.Label = _helper.Translation.Get(labelKey, tokens).ToString();
+                s.Style = style;
+                s.Selected = selected;
+                s.Disabled = disabled;
+                s.Tooltip = _helper.Translation.Get(tipKey).ToString();
+            }
 
-            int sumW = 0;
-            for (int i = 0; i < widths.Length; i++)
-                sumW += widths[i];
-            int rowW = sumW + gap * (widths.Length - 1);
+            bool onTable = LayerMode == "tabletop";
+            SetSlot(HudTool.Catalog, DreamIconKind.Armchair, "decor.hud.catalog", ButtonStyle.Primary, false, false, "decor.hud.tip.catalog");
+            SetSlot(HudTool.Eraser, DreamIconKind.Eraser, "decor.hud.eraser", IsEraserMode ? ButtonStyle.Danger : ButtonStyle.Secondary, IsEraserMode, false, "decor.hud.tip.eraser");
+            SetSlot(HudTool.List, DreamIconKind.List, "decor.hud.list", ButtonStyle.Cloud, false, false, "decor.hud.tip.list");
+            SetSlot(HudTool.Grid, SnapToGrid16 ? DreamIconKind.Grid : DreamIconKind.FreeMove, SnapToGrid16 ? "decor.hud.grid_snap" : "decor.hud.grid_free", SnapToGrid16 ? ButtonStyle.Action : ButtonStyle.Neutral, SnapToGrid16, false, "decor.hud.tip.grid");
+            SetSlot(HudTool.Flip, DreamIconKind.Flip, "decor.hud.flip", Flipped ? ButtonStyle.Accent : ButtonStyle.Neutral, Flipped, false, "decor.hud.tip.flip");
+            SetSlot(HudTool.Scale, DreamIconKind.Resize, "decor.hud.scale", ButtonStyle.Neutral, false, false, "decor.hud.tip.scale", new { scale = CurrentScale.ToString("0.##") });
+            SetSlot(HudTool.Layer, onTable ? DreamIconKind.OnTable : DreamIconKind.OnFloor, onTable ? "decor.hud.layer_tabletop" : "decor.hud.layer_ground", onTable ? ButtonStyle.Secondary : ButtonStyle.Action, false, false, "decor.hud.tip.layer");
+            SetSlot(HudTool.Undo, DreamIconKind.Undo, "decor.hud.undo", ButtonStyle.Neutral, false, _undoStack.Count == 0, "decor.hud.tip.undo");
+            SetSlot(HudTool.Exit, DreamIconKind.Door, "decor.hud.exit", ButtonStyle.Danger, false, false, "decor.hud.tip.exit");
 
-            // v1.3.2 (B14): strictly reserve 296px on the right even on narrow/Android UI viewports (< 850px) so F7 never overlaps the HUD clock.
+            if (isPainting)
+            {
+                LayOutHangingBar(vw);
+                return;
+            }
+
+            // v1.3.2 (B14): 296px on the right belong to the game's clock, on narrow and Android screens too
             const int clockMargin = 296;
             const int leftMargin = 14;
             int maxSafeBarW = Math.Max(320, vw - clockMargin - leftMargin);
-            int targetMinW = Math.Min(720, maxSafeBarW);
-            int barW = Math.Min(Math.Max(rowW + 28, targetMinW), maxSafeBarW);
-            const int barH = 104;
-            int centeredX = (vw - barW) / 2;
+            int contentW = LayOutHudButtons(maxSafeBarW - 24, Math.Min(720, maxSafeBarW) - 24);
+            int barW = contentW + 24;
             int maxBarX = Math.Max(leftMargin, vw - clockMargin - barW);
-            int barX = Math.Clamp(centeredX, leftMargin, maxBarX);
-            const int barY = 12;
-            _hudBarRect = new Rectangle(barX, barY, barW, barH);
+            int barX = Math.Clamp((vw - barW) / 2, leftMargin, maxBarX);
+            int buttonsH = 0;
+            foreach (HudBtnSlot slot in _hudButtons)
+            {
+                slot.Bounds.Offset(barX + 12, barY + 50);
+                buttonsH = Math.Max(buttonsH, slot.Bounds.Bottom - barY);
+            }
+
+            _hudBarRect = new Rectangle(barX, barY, barW, buttonsH + 12);
 
             _hudModeLabel = IsEraserMode
                 ? _helper.Translation.Get("decor.hud.eraser_mode").ToString()
                 : _helper.Translation.Get("decor.hud.mode_place").ToString();
             Vector2 modeSz = Game1.smallFont.MeasureString(_hudModeLabel);
             int modePillW = (int)Math.Ceiling(modeSz.X) + 20;
-            _hudModePillRect = new Rectangle(barX + 12, barY + 10, modePillW, 28);
-            _hudModeTextPos = new Vector2(_hudModePillRect.X + 10, _hudModePillRect.Y + (_hudModePillRect.Height - modeSz.Y) / 2f);
+            int drop = DreamUiTheme.TextDrop; // the Korean letters are taller and hang lower than the rest
+            _hudModePillRect = new Rectangle(barX + 12, barY + 10 - drop, modePillW, 28 + drop * 2);
+            _hudModeTextPos = new Vector2(_hudModePillRect.X + 10, (int)(_hudModePillRect.Center.Y - modeSz.Y / 2f) + drop);
+            int headerY = barY + 12 + (28 - Game1.smallFont.LineSpacing) / 2 + drop;
 
             int iconX = _hudModePillRect.Right + 10;
             int iconY = barY + 10;
@@ -819,6 +959,7 @@ namespace ValleyDreams.Services
                 }
             }
 
+
             int countHere = 0;
             for (int i = 0; i < _placements.Count; i++)
             {
@@ -829,71 +970,87 @@ namespace ValleyDreams.Services
             _hudCountText = $"({countHere}/{maxPerLoc})";
             Vector2 countSz = Game1.smallFont.MeasureString(_hudCountText);
             int countW = (int)Math.Ceiling(countSz.X) + 12;
-            _hudCountPos = new Vector2(barX + barW - 12 - countW, barY + 12);
+            _hudCountPos = new Vector2(barX + barW - 12 - countW, headerY);
 
             string titleBase = _helper.Translation.Get("decor.hud.title").ToString();
             string headerText = IsEraserMode ? titleBase : $"{titleBase}: {itemName}";
             int maxHeaderW = Math.Max(60, barX + barW - 14 - countW - textStartX);
             _hudHeaderFitted = DreamUiTheme.TrimEllipsis(Game1.smallFont, headerText, maxHeaderW);
-            _hudHeaderPos = new Vector2(textStartX, barY + 12);
+            _hudHeaderPos = new Vector2(textStartX, headerY);
+        }
 
-            int availW = barW - 24;
-            if (rowW > availW)
+        /// <summary>
+        /// Shares the tools out in as few rows as they need to be read whole (three at most) and stretches every row to the
+        /// same width. Only when not even three rows are enough do they stay as bare icons with their tooltip.
+        /// </summary>
+        /// <returns>The width of the rows, whose bounds start at 0,0.</returns>
+        private int LayOutHudButtons(int maxRowW, int minRowW)
+        {
+            const int gap = 6;
+            int[] widths = _hudButtons.Select(tool => (int)Math.Ceiling(Game1.smallFont.MeasureString(tool.Label).X) + HudIconPx + 6 + 20).ToArray();
+            int[]? ends = RowLayout.Split(widths, gap, maxRowW, minRows: 1, maxRows: 3);
+            if (ends == null)
             {
-                int totalGaps = gap * (widths.Length - 1);
-                float ratio = Math.Max(0.25f, (availW - totalGaps) / (float)Math.Max(1, sumW));
-                int minBtnW = availW < 450 ? 32 : 44;
-                int used = 0;
-                for (int i = 0; i < widths.Length; i++)
-                {
-                    widths[i] = Math.Max(minBtnW, (int)(widths[i] * ratio));
-                    used += widths[i];
-                }
-
-                // Clamp final button widths if rounding/min pushed past availW
-                int overflow = used + totalGaps - availW;
-                for (int i = widths.Length - 1; i >= 0 && overflow > 0; i--)
-                {
-                    int trim = Math.Min(overflow, Math.Max(0, widths[i] - 28));
-                    widths[i] -= trim;
-                    overflow -= trim;
-                }
+                foreach (HudBtnSlot tool in _hudButtons)
+                    tool.Label = string.Empty;
+                Array.Fill(widths, 44);
+                ends = RowLayout.Split(widths, gap, maxRowW, minRows: 1, maxRows: 9) ?? new[] { widths.Length };
             }
 
-            int btnY = barY + 54;
-            const int btnH = 38;
-            int cx = barX + 12;
+            int rowW = Math.Max(minRowW, RowLayout.WidestRow(widths, ends, gap));
+            Rectangle[] places = RowLayout.Place(widths, ends, gap, rowW, rowHeight: 36, rowGap: 6);
+            for (int i = 0; i < places.Length; i++)
+                _hudButtons[i].Bounds = places[i];
+            return rowW;
+        }
 
-            _btnCatalogBounds = new Rectangle(cx, btnY, widths[0], btnH); cx += widths[0] + gap;
-            _btnEraserBounds = new Rectangle(cx, btnY, widths[1], btnH); cx += widths[1] + gap;
-            _btnListBounds = new Rectangle(cx, btnY, widths[2], btnH); cx += widths[2] + gap;
-            _btnGridBounds = new Rectangle(cx, btnY, widths[3], btnH); cx += widths[3] + gap;
-            _btnFlipBounds = new Rectangle(cx, btnY, widths[4], btnH); cx += widths[4] + gap;
-            _btnScaleBounds = new Rectangle(cx, btnY, widths[5], btnH); cx += widths[5] + gap;
-            _btnLayerBounds = new Rectangle(cx, btnY, widths[6], btnH); cx += widths[6] + gap;
-            _btnUndoBounds = new Rectangle(cx, btnY, widths[7], btnH); cx += widths[7] + gap;
-            _btnExitBounds = new Rectangle(cx, btnY, widths[8], btnH);
+        /// <summary>
+        /// v2.0.0: with a painting in hand, the whole bar would cover the very wall where it goes. A small one waits at the
+        /// bottom instead, with the only two tools a painting needs.
+        /// </summary>
+        private void LayOutHangingBar(int vw)
+        {
+            const int pad = 12;
+            const int height = 60;
+            foreach (HudBtnSlot slot in _hudButtons)
+                slot.Bounds = Rectangle.Empty;
+            _hudModeLabel = string.Empty;
+            _hudModePillRect = Rectangle.Empty;
+            _hudCountText = string.Empty;
 
-            void SetSlot(int idx, Rectangle r, string label, ButtonStyle style, bool selected, bool disabled, string tipKey)
+            HudBtnSlot size = _hudButtons[(int)HudTool.Scale];
+            HudBtnSlot exit = _hudButtons[(int)HudTool.Exit];
+            int sizeW = (int)Math.Ceiling(Game1.smallFont.MeasureString(size.Label).X) + HudIconPx + 26;
+            int exitW = (int)Math.Ceiling(Game1.smallFont.MeasureString(exit.Label).X) + HudIconPx + 26;
+
+            _hudItemIconTex = _paintings.IconOf(SelectedQualifiedItemId);
+            int iconW = _hudItemIconTex?.Width ?? 0;
+            int iconH = _hudItemIconTex?.Height ?? 0;
+            int roomW = vw - 32 - pad * 2 - iconW - 12 - 14 - sizeW - 6 - exitW;
+            _hudHeaderFitted = DreamUiTheme.TrimEllipsis(Game1.smallFont, _helper.Translation.Get("decor.painting.where"), roomW);
+            int textW = (int)Math.Ceiling(Game1.smallFont.MeasureString(_hudHeaderFitted).X);
+
+            int barW = pad + iconW + 12 + textW + 14 + sizeW + 6 + exitW + pad;
+            int barX = (vw - barW) / 2;
+            int barY = Game1.uiViewport.Height - height - (HudBarTop() > 12 ? 16 : 116);
+            _hudBarRect = new Rectangle(barX, barY, barW, height);
+            _hudItemIconSrc = new Rectangle(0, 0, iconW, iconH);
+            _hudItemIconRect = new Rectangle(barX + pad, barY + (height - iconH) / 2, iconW, iconH);
+            _hudHeaderPos = new Vector2(barX + pad + iconW + 12, barY + (height - Game1.smallFont.LineSpacing) / 2 + DreamUiTheme.TextDrop);
+            size.Bounds = new Rectangle(barX + pad + iconW + 12 + textW + 14, barY + 12, sizeW, height - 24);
+            exit.Bounds = new Rectangle(size.Bounds.Right + 6, barY + 12, exitW, height - 24);
+        }
+
+        /// <summary>The game moves its own toolbar to the top of the screen when the farmer stands low: the bar then waits right under it.</summary>
+        private static int HudBarTop()
+        {
+            foreach (IClickableMenu menu in Game1.onScreenMenus)
             {
-                HudBtnSlot s = _hudButtons[idx];
-                s.Bounds = r;
-                s.Label = label;
-                s.Style = style;
-                s.Selected = selected;
-                s.Disabled = disabled;
-                s.Tooltip = _helper.Translation.Get(tipKey).ToString();
+                if (menu is Toolbar toolbar && toolbar.yPositionOnScreen < Game1.uiViewport.Height / 2)
+                    return Math.Max(12, toolbar.yPositionOnScreen + 2);
             }
 
-            SetSlot(0, _btnCatalogBounds, txtCatalog, ButtonStyle.Primary, false, false, "decor.hud.tip.catalog");
-            SetSlot(1, _btnEraserBounds, txtEraser, IsEraserMode ? ButtonStyle.Danger : ButtonStyle.Secondary, IsEraserMode, false, "decor.hud.tip.eraser");
-            SetSlot(2, _btnListBounds, txtList, ButtonStyle.Cloud, false, false, "decor.hud.tip.list");
-            SetSlot(3, _btnGridBounds, txtGrid, SnapToGrid16 ? ButtonStyle.Action : ButtonStyle.Neutral, SnapToGrid16, false, "decor.hud.tip.grid");
-            SetSlot(4, _btnFlipBounds, txtFlip, Flipped ? ButtonStyle.Accent : ButtonStyle.Neutral, Flipped, false, "decor.hud.tip.flip");
-            SetSlot(5, _btnScaleBounds, txtScale, ButtonStyle.Neutral, false, false, "decor.hud.tip.scale");
-            SetSlot(6, _btnLayerBounds, txtLayer, LayerMode == "tabletop" ? ButtonStyle.Secondary : ButtonStyle.Action, false, false, "decor.hud.tip.layer");
-            SetSlot(7, _btnUndoBounds, txtUndo, ButtonStyle.Neutral, false, _undoStack.Count == 0, "decor.hud.tip.undo");
-            SetSlot(8, _btnExitBounds, txtExit, ButtonStyle.Danger, false, false, "decor.hud.tip.exit");
+            return 12;
         }
 
         public void OnRenderedHud(SpriteBatch b)
@@ -909,8 +1066,11 @@ namespace ValleyDreams.Services
 
             DreamUiTheme.DrawPanelBox(b, _hudBarRect, DreamUiTheme.ParchmentMain * 0.97f, DreamUiTheme.WoodBorder, borderThickness: 3, withShadow: true);
 
-            b.Draw(Game1.staminaRect, _hudModePillRect, IsEraserMode ? DreamUiTheme.RedAlert : DreamUiTheme.GreenAction);
-            DreamUiTheme.DrawCrispText(b, Game1.smallFont, _hudModeLabel, _hudModeTextPos, Color.White, darkShadowForLightText: true);
+            if (!_hudModePillRect.IsEmpty)
+            {
+                b.Draw(Game1.staminaRect, _hudModePillRect, IsEraserMode ? DreamUiTheme.RedAlert : DreamUiTheme.GreenAction);
+                DreamUiTheme.DrawCrispText(b, Game1.smallFont, _hudModeLabel, _hudModeTextPos, Color.White, darkShadowForLightText: true);
+            }
 
             if (!IsEraserMode && _hudItemIconTex != null && !_hudItemIconTex.IsDisposed)
                 b.Draw(_hudItemIconTex, _hudItemIconRect, _hudItemIconSrc, Color.White);
@@ -922,10 +1082,13 @@ namespace ValleyDreams.Services
             for (int i = 0; i < _hudButtons.Length; i++)
             {
                 HudBtnSlot s = _hudButtons[i];
+                if (s.Bounds.IsEmpty)
+                    continue;
+
                 bool hov = s.Bounds.Contains(mx, my);
                 if (hov)
                     hoverTip = s.Tooltip;
-                DreamUiTheme.DrawStyledButton(b, s.Bounds, s.Label, Game1.smallFont, s.Style, hov, isSelected: s.Selected, isDisabled: s.Disabled, textScale: 1f);
+                DreamUiTheme.DrawStyledButton(b, s.Bounds, s.Label, Game1.smallFont, s.Style, hov, isSelected: s.Selected, isDisabled: s.Disabled, icon: s.Icon, iconPixels: HudIconPx);
             }
 
             if (!string.IsNullOrWhiteSpace(hoverTip))
@@ -981,33 +1144,14 @@ namespace ValleyDreams.Services
             return type.Contains("Shed", StringComparison.OrdinalIgnoreCase) && b.indoors?.Value is DecoratableLocation;
         }
 
-        private string? GetSaveDataRelativePath()
-        {
-            string rawSave = Constants.SaveFolderName ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(rawSave))
-                return null;
-
-            var sb = new StringBuilder();
-            foreach (char c in rawSave)
-            {
-                if (char.IsLetterOrDigit(c) || c == '_' || c == '-')
-                    sb.Append(c);
-            }
-
-            string safe = sb.ToString();
-            if (string.IsNullOrWhiteSpace(safe))
-                safe = "default";
-
-            return $"data/decor_{safe}.json";
-        }
+        private string? DecorFilePath => _dataStore.GetSaveScopedPath("decor_", ".json");
 
         private void SaveToDisk()
         {
-            string? relPath = _loadedSaveKey ?? GetSaveDataRelativePath();
-            if (string.IsNullOrWhiteSpace(relPath))
+            string? path = _loadedFilePath ?? DecorFilePath;
+            if (path == null)
                 return;
 
-            string fullPath = System.IO.Path.Combine(_helper.DirectoryPath, relPath.Replace('/', System.IO.Path.DirectorySeparatorChar));
             var payload = new FreeDecorSaveFile
             {
                 SchemaVersion = "1.0",
@@ -1015,10 +1159,11 @@ namespace ValleyDreams.Services
             };
 
             // Atomic .tmp + .bak write so a crash mid-save never corrupts the decor file
-            if (!_dataStore.TryWrite(fullPath, payload, out string error))
-                _monitor.Log($"[ValleyDreams] Could not save FreeDecor file '{relPath}': {error}", LogLevel.Warn);
+            if (!_dataStore.TryWrite(path, payload, out string error))
+                _monitor.Log($"[ValleyDreams] Could not save FreeDecor file '{System.IO.Path.GetFileName(path)}': {error}", LogLevel.Warn);
 
             _hudDataVersion++;
+            ListHungPaintings();
             PlacementsChanged?.Invoke();
         }
 
@@ -1048,5 +1193,7 @@ namespace ValleyDreams.Services
             else if (Game1.soundBank.Exists(fallback))
                 Game1.playSound(fallback);
         }
+
+        private readonly record struct HeldOrnament(string ItemId, string LayerMode, bool IsFlipped, int Elevation);
     }
 }

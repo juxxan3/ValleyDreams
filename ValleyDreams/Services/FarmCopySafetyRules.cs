@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using StardewValley;
 using StardewValley.Buildings;
 using StardewValley.GameData;
+using StardewValley.GameData.Machines;
 using StardewValley.Locations;
 using StardewValley.Objects;
 
@@ -123,6 +125,16 @@ namespace ValleyDreams.Services
                 return false;
 
             return !obj.readyForHarvest.Value;
+        }
+
+        /// <summary>v1.4.2: a machine that works by itself (bee house, worm bin...) and holds nothing anybody has put in it.</summary>
+        public static bool WorksByItself(StardewValley.Object? obj)
+        {
+            if (obj == null || obj is Chest || obj is CrabPot || obj is IndoorPot || obj.lastInputItem.Value != null)
+                return false;
+
+            const MachineOutputTrigger alone = MachineOutputTrigger.MachinePutDown | MachineOutputTrigger.DayUpdate | MachineOutputTrigger.OutputCollected;
+            return obj.GetMachineData()?.OutputRules?.Any(rule => rule?.Triggers?.Any(t => (t.Trigger & alone) != 0) == true) == true;
         }
 
         /// <summary>Chests whose contents are per-player or otherwise unsafe to evacuate are left in place.</summary>

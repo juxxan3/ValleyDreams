@@ -15,6 +15,7 @@ using StardewValley.TerrainFeatures;
 using ValleyDreams.Config;
 using ValleyDreams.Models;
 using ValleyDreams.UI;
+using ValleyDreams.Watercolor;
 
 namespace ValleyDreams.Services
 {
@@ -176,7 +177,7 @@ namespace ValleyDreams.Services
                 string notReady = _helper.Translation.Get("export.not_ready");
                 _monitor.Log(notReady, LogLevel.Warn);
                 if (Context.IsWorldReady && !suppressHudToast)
-                    Game1.addHUDMessage(new HUDMessage(notReady, HUDMessage.error_type));
+                    DreamNotice.Show(notReady, HUDMessage.error_type);
 
                 return new DreamExportResult { Success = false, ErrorMessage = notReady };
             }
@@ -263,6 +264,7 @@ namespace ValleyDreams.Services
                 ReadObjects(farm, snapshot.Objects);
                 ReadTerrainFeatures(farm, snapshot);
                 ReadFurniture(farm, snapshot.Furniture);
+                DreamFarmLife.Read(farm, snapshot);
 
                 // Export FarmHouse & Shed/Big Shed interiors
                 snapshot.HouseInterior = ReadFarmHouseInterior();
@@ -311,7 +313,7 @@ namespace ValleyDreams.Services
                         ? _helper.Translation.Get("export.success_with_photo", new { folder = relativeFolder }).ToString()
                         : _helper.Translation.Get("export.success_no_photo", new { folder = relativeFolder, hotkey = hotkeyText }).ToString();
 
-                    Game1.addHUDMessage(new HUDMessage(hudText, HUDMessage.achievement_type));
+                    DreamNotice.Show(hudText, HUDMessage.achievement_type);
                 }
 
                 _monitor.Log($"[ValleyDreams] Exported '{farmName}' ({resolvedCode}) with house={(snapshot.HouseInterior != null ? "yes" : "no")}, sheds={snapshot.ShedInteriors.Count}, freeDecor={snapshot.FreeDecor.Count}, terrainPatches={snapshot.TerrainPatches?.Count ?? 0}, detectedMods={snapshot.DetectedMods.Count}.", LogLevel.Info);
@@ -334,7 +336,7 @@ namespace ValleyDreams.Services
                 _monitor.Log($"[ValleyDreams] Farm export failed: {ex}", LogLevel.Error);
                 string failed = _helper.Translation.Get("export.failed");
                 if (!suppressHudToast)
-                    Game1.addHUDMessage(new HUDMessage(failed, HUDMessage.error_type));
+                    DreamNotice.Show(failed, HUDMessage.error_type);
                 return new DreamExportResult { Success = false, ErrorMessage = ex.Message };
             }
         }
@@ -376,6 +378,7 @@ namespace ValleyDreams.Services
                 ReadObjects(farm, snapshot.Objects);
                 ReadTerrainFeatures(farm, snapshot);
                 ReadFurniture(farm, snapshot.Furniture);
+                DreamFarmLife.Read(farm, snapshot);
                 snapshot.HouseInterior = ReadFarmHouseInterior();
                 ReadShedInteriors(farm, snapshot.ShedInteriors);
 
@@ -864,6 +867,13 @@ namespace ValleyDreams.Services
             string uniquePrefix = $"vd_{cleanSuffix}_";
             string screenshotName = $"{uniquePrefix}{DateTime.UtcNow:HHmmssfff}";
             string destPreviewPath = Path.Combine(outputFolder, "preview.png");
+            if (TryPhotographFarm(destPreviewPath))
+            {
+                captureState.Succeeded = true;
+                captureState.Completed = true;
+                return true;
+            }
+
             DateTime captureStartUtc = DateTime.UtcNow.AddSeconds(-2);
 
             var job = new PendingScreenshotJob
@@ -898,6 +908,31 @@ namespace ValleyDreams.Services
                 captureState.Succeeded = false;
                 captureState.Completed = true;
                 _monitor.Log($"[ValleyDreams] Automatic map screenshot failed: {ex.Message}", LogLevel.Warn);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// v2.0.0: the mod takes the picture itself, at once and always in daylight. The one the game takes may stay locked for
+        /// minutes, and the farm was left without its photo; it is still there in case this one fails.
+        /// </summary>
+        private bool TryPhotographFarm(string destPreviewPath)
+        {
+            try
+            {
+                if (Game1.currentLocation is not Farm farm)
+                    return false;
+
+                using DreamCamera camera = DreamCamera.Shoot(farm, DreamCamera.WholeMap(farm), 0.25f, _monitor);
+                if (camera.HasFailed)
+                    return false;
+
+                PngWriter.Save(destPreviewPath, camera.Pixels, camera.Width, camera.Height);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _monitor.Log($"[ValleyDreams] The farm could not be photographed this way, the game will do it: {ex.Message}", LogLevel.Trace);
                 return false;
             }
         }
@@ -1101,6 +1136,7 @@ namespace ValleyDreams.Services
                         : null
                 };
 
+                DreamFarmLife.Describe(building, dto);
                 target.Add(dto);
             }
         }
@@ -1143,6 +1179,15 @@ namespace ValleyDreams.Services
                         dto.PotCropFullyGrown = dirt.crop.fullyGrown.Value;
                     }
                 }
+                else if (obj is Mannequin mannequin)
+                {
+                    dto.Facing = mannequin.facing.Value;
+                    dto.Outfit = PlacedObjects.DescribeOutfit(mannequin);
+                }
+                else if (PlacedObjects.IsBrazier(obj))
+                {
+                    dto.IsLit = obj.IsOn;
+                }
                 else if (obj.heldObject?.Value != null && !string.IsNullOrWhiteSpace(obj.heldObject.Value.QualifiedItemId))
                 {
                     dto.HeldObjectQualifiedId = obj.heldObject.Value.QualifiedItemId;
@@ -1177,7 +1222,8 @@ namespace ValleyDreams.Services
                             TileY = ty,
                             TreeType = tree.treeType.Value ?? "1",
                             GrowthStage = tree.growthStage.Value,
-                            Stump = tree.stump.Value
+                            Stump = tree.stump.Value,
+                            Moss = tree.hasMoss.Value ? true : null
                         });
                         break;
 
@@ -1187,7 +1233,8 @@ namespace ValleyDreams.Services
                             TileX = tx,
                             TileY = ty,
                             TreeId = fruitTree.treeId.Value ?? "628",
-                            GrowthStage = fruitTree.growthStage.Value
+                            GrowthStage = fruitTree.growthStage.Value,
+                            Fruit = fruitTree.fruit.Count > 0 ? fruitTree.fruit.Count : null
                         });
                         break;
 

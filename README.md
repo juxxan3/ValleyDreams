@@ -1,6 +1,48 @@
-# Valley Dreams (v1.4.0)
+# Valley Dreams (v2.0.0)
 
 Visit other players' Stardew Valley farms and interiors via shareable **Dream Codes (`VD-XXXX-XXXX`)**, customize postcard-style **Dream Cards**, choose custom farm music, walk alongside ephemeral **Host Companions**, and decorate at pixel precision with **Free Decor Mode (`F7`)**. Rebuild a farm you love with a legit **Ghost Blueprint (`F6`)**, or apply it to your own farm with the **Safe Farm Copy**, protected by an automatic backup and one-click **Undo Copy**.
+
+## What's new in v2.0.0
+
+### New: painted dreams
+
+- Fall asleep into a farm. Press Visit and your eyelids close, clouds roll by, and a hand sketches and paints that farm in watercolour before you walk into the picture. Each season has its own short lullaby. Click to skip at any moment; in the settings you choose always, the first time only, short or off.
+- A postcard to remember it. When you leave, the farm turns into paint and shrinks into a stamped postcard that drops into your journal.
+- An easel. Press P during a visit, or use the button in your journal anywhere in the valley: frame the view you want and watch it being painted. Five paints: watercolour, ink, sunset, moonlight and sepia.
+- A dream journal. Up to 80 postcards with the name, the author, the date and a note in your own words. Dream the same farm again from its page, tear a page out, or hang it.
+- Paintings for your walls. Hang any postcard at home, in a cabin, in a shed or on the front of your house, in three sizes and with a frame that matches its paint. Click it to open its page. It costs nothing and never touches your save.
+
+### The farm you visit is now the real one
+
+- Only the first visit of each day showed the right farm; the next ones showed that first farm again, inside and out, under the new name. Now every visit is the farm you asked for.
+- Visited farms are alive: their animals and pets are there and answer when you greet them, with their name and a heart.
+- Trees, bushes, boulders, giant crops, moss, fruit, tilled soil, fish ponds, open barn doors, the horse and the house with its real upgrades are all where their owner has them. No more rocks from an empty map on top of the crops.
+- Fences join, gates open, signs show their item or text, chests keep their colour, garden pots keep their plants, braziers burn and mannequins wear their clothes.
+- The photo of your farm is always saved, whole, in daylight and without this mod's own bars in it.
+
+### Fixed
+
+- Doors, signs and the return post always answer while your guide is walking next to you.
+- "Undo copy" leaves your farm exactly as it was: chests, machines, weeds, sign texts and mannequin outfits included. Nothing is lost and nothing is duplicated.
+- In copied houses, a rug with furniture on top was skipped.
+- The "visit only / allow copies" choice is remembered.
+- With an interface size different from the zoom level, the blueprint bar buttons did not answer.
+- Five of the six guide personalities showed "(no translation)".
+- Where there is no clipboard, the copy button shows the Dream Code instead of saying that it was copied.
+- On small screens and with a larger interface, the names of the farms in the album were covered and the second row ran out of the window.
+- Farm and player names written in Chinese, Japanese, Korean or Cyrillic showed as empty boxes in other languages.
+
+### Easier to read
+
+- Every window, tab and button is sized from its words, in the ten languages and from 1280x720 up.
+- Notices fold into lines, one at a time, and stay in sight above the mod's windows.
+- After uploading a farm you are told that it shows up in the public catalogue once it is approved.
+- The farm page lists the mods you are missing and the ones you already have.
+
+### Changed
+
+- Your ornaments, postcards and preferences live outside the mod folder, so deleting the folder to update no longer loses them. Old files are brought over by themselves.
+- With Valley Architect installed, the photo key moves from F8 to F5, because both mods used F8.
 
 ## What's new in v1.4.0
 
@@ -64,9 +106,9 @@ Visit other players' Stardew Valley farms and interiors via shareable **Dream Co
 - **Free Decor Mode (`F7`):**
   - Place tiny decorative items with pixel precision on your Farm, Farmhouse, Cabins, or Sheds (`Tab` Catalog, `X` Eraser, `L` Inspector List with 6s Locator halo, `G` 16px Grid Snap, `R` Flip, `Q`/`E` Scale, `V` Tabletop/Ground Layer, `Ctrl+Z` Undo).
   - Stored externally in `data/decor_<SaveId>.json` (never injected into your save XML).
-- **Zero Harmony Patches & Full EN/ES Localization:**
+- **Zero Harmony Patches & Ten Languages:**
   - Built 100% on native SMAPI 4+ events (`EnableHarmony = false`) for Stardew Valley 1.6.15+ (PC and Android).
-  - Full English and Spanish localization (`i18n/default.json`, `i18n/en.json`, `i18n/es.json`) and Generic Mod Config Menu (GMCM) support.
+  - English, Spanish, Chinese, Portuguese, Russian, German, French, Italian, Japanese and Korean (`i18n/*.json`), and Generic Mod Config Menu (GMCM) support.
 
 ## Requirements
 
@@ -77,7 +119,7 @@ Visit other players' Stardew Valley farms and interiors via shareable **Dream Co
 ## Installation
 
 1. Install SMAPI `4.0.0+`.
-2. Download the latest release zip (`ValleyDreams-1.4.0.zip`).
+2. Download the latest release zip (`ValleyDreams-2.0.0.zip`) from [Nexus Mods](https://www.nexusmods.com/stardewvalley/mods/56441).
 3. Extract the `ValleyDreams/` folder into your `Stardew Valley/Mods/` directory.
 4. Launch the game via SMAPI and visit the Valley Dreams mailbox in `BusStop` (tile `(26, 22)`).
 
@@ -100,7 +142,7 @@ The release DLL is built from exactly the source in this repository, with no ext
 
 The build is deterministic (`Deterministic=true` with `PathMap`), so the DLL contains no local folder names. The only dependency is the `Pathoschild.Stardew.ModBuildConfig` NuGet package; the game and SMAPI assemblies are referenced, never bundled.
 
-**What the release zip contains:** `ValleyDreams/manifest.json`, `ValleyDreams/ValleyDreams.dll` and `ValleyDreams/i18n/*.json` (11 languages). Nothing else.
+**What the release zip contains:** `ValleyDreams/manifest.json`, `ValleyDreams/ValleyDreams.dll`, the translations in `ValleyDreams/i18n/*.json` and the pictures and sounds in `ValleyDreams/assets/`. Nothing else.
 
 **Network use:** the mod talks to one HTTPS endpoint (see `Config/DreamConfig.cs`) and only for features the player turns on: sharing or downloading a Dream Farm by code, and the optional travel relay. It does not launch other programs and does not download or run code.
 

@@ -354,7 +354,7 @@ namespace ValleyDreams.Services
 
     public sealed class DreamCatalogService : IDisposable
     {
-        private const string PrefsRelativePath = "data/player_prefs.json";
+        private const string PrefsFileName = "player_prefs.json";
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -391,16 +391,16 @@ namespace ValleyDreams.Services
 
         public int ContentPackCount { get; private set; }
 
-        public DreamCatalogService(IModHelper helper, IMonitor monitor)
+        private readonly DreamAtomicDataStore _dataStore;
+
+        private string PrefsFilePath => Path.Combine(_dataStore.DataDirectory, PrefsFileName);
+
+        public DreamCatalogService(IModHelper helper, IMonitor monitor, DreamAtomicDataStore dataStore)
         {
             _helper = helper;
             _monitor = monitor;
+            _dataStore = dataStore;
             LoadPrefs();
-        }
-
-        public void Reload()
-        {
-            ReloadCatalog();
         }
 
         public void ReloadCatalog()
@@ -685,11 +685,6 @@ namespace ValleyDreams.Services
                 _monitor.Log($"[ValleyDreams] Failed to cache cloud dream '{normCode}': {ex.Message}", LogLevel.Warn);
                 return null;
             }
-        }
-
-        public int MergeCloudCatalogStubs(IEnumerable<CloudCatalogStub> stubs)
-        {
-            return SyncCloudCatalogFromServer(stubs, activeTourCode: null, out _);
         }
 
         public int SyncCloudCatalogFromServer(
@@ -1235,6 +1230,7 @@ namespace ValleyDreams.Services
 
             Prefs.FavoriteIds.Remove(norm);
             Prefs.VisitedIds.Remove(norm);
+            Prefs.PaintedIds.Remove(norm);
 
             if (entryIdsToClear != null)
             {
@@ -1244,6 +1240,7 @@ namespace ValleyDreams.Services
                     {
                         Prefs.FavoriteIds.Remove(id);
                         Prefs.VisitedIds.Remove(id);
+                        Prefs.PaintedIds.Remove(id);
                     }
                 }
             }
@@ -1438,11 +1435,16 @@ namespace ValleyDreams.Services
                 SavePrefs();
         }
 
-        public void SaveExportDefaults(string authorName, string welcomeMessage)
+        /// <summary>v2.0.0: whether the player already saw this farm being painted from beginning to end.</summary>
+        public bool IsPainted(string? id)
         {
-            Prefs.DefaultAuthorName = authorName?.Trim() ?? string.Empty;
-            Prefs.LastWelcomeMessage = welcomeMessage?.Trim() ?? string.Empty;
-            SavePrefs();
+            return !string.IsNullOrWhiteSpace(id) && Prefs.PaintedIds.Contains(id);
+        }
+
+        public void MarkPainted(string? id)
+        {
+            if (!string.IsNullOrWhiteSpace(id) && Prefs.PaintedIds.Add(id))
+                SavePrefs();
         }
 
         public DreamCatalogEntry? FindByDreamCode(string? rawCode)
@@ -1588,13 +1590,14 @@ namespace ValleyDreams.Services
         {
             try
             {
-                DreamUserPrefs? loaded = _helper.Data.ReadJsonFile<DreamUserPrefs>(PrefsRelativePath);
+                DreamUserPrefs? loaded = _dataStore.TryRead<DreamUserPrefs>(PrefsFilePath);
                 if (loaded != null)
                 {
                     Prefs = new DreamUserPrefs
                     {
                         FavoriteIds = new HashSet<string>(loaded.FavoriteIds ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase),
                         VisitedIds = new HashSet<string>(loaded.VisitedIds ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase),
+                        PaintedIds = new HashSet<string>(loaded.PaintedIds ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase),
                         DefaultAuthorName = loaded.DefaultAuthorName ?? string.Empty,
                         LastWelcomeMessage = loaded.LastWelcomeMessage ?? string.Empty,
                         MyDreamCode = DreamCardProfile.LooksLikeDreamCode(loaded.MyDreamCode)
@@ -1607,6 +1610,7 @@ namespace ValleyDreams.Services
                         MyHostArchetype = DreamHostAppearance.NormalizeArchetype(loaded.MyHostArchetype),
                         MyHostTourLine = loaded.MyHostTourLine ?? string.Empty,
                         LastSubmittedAtUtc = loaded.LastSubmittedAtUtc ?? string.Empty,
+                        MyAllowFarmCopy = loaded.MyAllowFarmCopy, // v1.4.2: "visit only" was forgotten on every reload of the album
                         OwnedDreams = loaded.OwnedDreams ?? new List<OwnedDreamRecord>(),
                         SaveBoundDreams = new Dictionary<string, string>(
                             loaded.SaveBoundDreams ?? new Dictionary<string, string>(),
@@ -1623,7 +1627,7 @@ namespace ValleyDreams.Services
             }
             catch (Exception ex)
             {
-                _monitor.Log($"Could not read '{PrefsRelativePath}', using defaults: {ex.Message}", LogLevel.Warn);
+                _monitor.Log($"Could not read '{PrefsFileName}', using defaults: {ex.Message}", LogLevel.Warn);
                 Prefs = new DreamUserPrefs
                 {
                     MyDreamCode = DreamCardProfile.GenerateRandomDreamCode()
@@ -1633,14 +1637,8 @@ namespace ValleyDreams.Services
 
         private void SavePrefs()
         {
-            try
-            {
-                _helper.Data.WriteJsonFile(PrefsRelativePath, Prefs);
-            }
-            catch (Exception ex)
-            {
-                _monitor.Log($"Could not write '{PrefsRelativePath}': {ex.Message}", LogLevel.Warn);
-            }
+            if (!_dataStore.TryWrite(PrefsFilePath, Prefs, out string error))
+                _monitor.Log($"Could not write '{PrefsFileName}': {error}", LogLevel.Warn);
         }
 
         private static void NormalizeSnapshot(DreamFarmSnapshot snapshot, string fallbackFolderName)

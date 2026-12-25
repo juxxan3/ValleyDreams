@@ -39,7 +39,7 @@ namespace ValleyDreams.Services
             {
                 DrawLayer(e.SpriteBatch, "tabletop");
 
-                if (_decorService.IsActive && Game1.activeClickableMenu == null)
+                if (_decorService.IsActive && Game1.activeClickableMenu == null && !ModEntry.IsMapPhoto)
                     DrawEditingOverlay(e.SpriteBatch);
             }
         }
@@ -64,11 +64,11 @@ namespace ValleyDreams.Services
             list.Sort((a, c) => a.WorldY.CompareTo(c.WorldY));
             EnsureShadowTexture();
 
-            FreeDecorPlacement? hoveredForRemoval = _decorService.IsActive && Game1.activeClickableMenu == null
+            FreeDecorPlacement? hoveredForRemoval = _decorService.IsActive && Game1.activeClickableMenu == null && !ModEntry.IsMapPhoto
                 ? _decorService.FindHoveredPlacement(Game1.currentLocation)
                 : null;
 
-            string? locatedId = _decorService.ActiveLocatedPlacementId;
+            string? locatedId = ModEntry.IsMapPhoto ? null : _decorService.ActiveLocatedPlacementId;
 
             foreach (FreeDecorPlacement p in list)
             {
@@ -90,11 +90,13 @@ namespace ValleyDreams.Services
             if (hovered == null)
                 return;
 
-            ParsedItemData data = ItemRegistry.GetDataOrErrorItem(hovered.QualifiedItemId);
-            string name = data?.DisplayName ?? hovered.QualifiedItemId;
+            string name = _decorService.Paintings.NameOf(hovered.QualifiedItemId);
             string label = _helper.Translation.Get("decor.eraser.hover_label", new { name });
 
-            Vector2 local = Game1.GlobalToLocal(Game1.viewport, new Vector2(hovered.WorldX, hovered.WorldY - hovered.ElevationPx - 36f));
+            float top = WallPaintingService.IsPainting(hovered.QualifiedItemId)
+                ? _decorService.Paintings.AreaOf(hovered).Top - 8f
+                : hovered.WorldY - hovered.ElevationPx - 36f;
+            Vector2 local = Game1.GlobalToLocal(Game1.viewport, new Vector2(hovered.WorldX, top));
             DrawWorldFloatingTag(b, local, label, new Color(188, 42, 38), Color.White);
         }
 
@@ -107,6 +109,9 @@ namespace ValleyDreams.Services
                 // Eraser hover label is drawn in OnRenderedWorld (Deferred, scale 1.0f) to prevent Z-fighting
                 return;
             }
+
+            if (_decorService.IsCursorOnHudBar)
+                return;
 
             Vector2 cursorWorld = _decorService.GetCursorWorldPosition();
             var ghost = new FreeDecorPlacement
@@ -121,6 +126,11 @@ namespace ValleyDreams.Services
             };
 
             DrawSinglePlacement(b, ghost, alpha: 0.62f, highlightRed: false, highlightGold: false);
+            if (WallPaintingService.IsPainting(ghost.QualifiedItemId))
+            {
+                _decorService.Paintings.DrawOutline(b, ghost, new Color(62, 218, 214) * 0.78f);
+                return;
+            }
 
             Vector2 localGhost = Game1.GlobalToLocal(Game1.viewport, new Vector2(ghost.WorldX, ghost.WorldY - ghost.ElevationPx));
             int boxSize = (int)(48f * ghost.Scale);
@@ -131,6 +141,12 @@ namespace ValleyDreams.Services
 
         private void DrawSinglePlacement(SpriteBatch b, FreeDecorPlacement p, float alpha, bool highlightRed, bool highlightGold)
         {
+            if (WallPaintingService.IsPainting(p.QualifiedItemId))
+            {
+                _decorService.Paintings.Draw(b, p, alpha, highlightRed, highlightGold);
+                return;
+            }
+
             ParsedItemData data = ItemRegistry.GetDataOrErrorItem(p.QualifiedItemId);
             if (data == null || data.IsErrorItem)
                 return;

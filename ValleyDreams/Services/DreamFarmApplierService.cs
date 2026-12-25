@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Netcode;
 using StardewModdingAPI;
 using StardewValley;
 using StardewValley.Buildings;
@@ -11,6 +12,7 @@ using StardewValley.Objects;
 using StardewValley.TerrainFeatures;
 using ValleyDreams.Config;
 using ValleyDreams.Models;
+using ValleyDreams.UI;
 
 namespace ValleyDreams.Services
 {
@@ -31,6 +33,7 @@ namespace ValleyDreams.Services
         private const string KindFlooring = "Flooring";
         private const string KindTree = "Tree";
         private const string KindFruitTree = "FruitTree";
+        private const string KindGrass = "Grass";
         private const string FarmKey = "Farm";
         private const string HouseKey = "FarmHouse";
 
@@ -64,6 +67,14 @@ namespace ValleyDreams.Services
             public HashSet<string> KeptInPlace { get; } = new(StringComparer.OrdinalIgnoreCase);
             /// <summary>Per QualifiedItemId: originals actually re-placed from the backup (A1: consume exactly this many).</summary>
             public Dictionary<string, int> RestoredCounts { get; } = new(StringComparer.OrdinalIgnoreCase);
+            /// <summary>v1.4.2: objects and furniture this undo has just re-created (loc|kind|x|y|qid).</summary>
+            public HashSet<string> Recreated { get; } = new(StringComparer.OrdinalIgnoreCase);
+            /// <summary>v1.4.2: locations that have already been cleared. An undo clears them all before it puts anything back.</summary>
+            public HashSet<string> ClearedLocations { get; } = new(StringComparer.OrdinalIgnoreCase);
+            /// <summary>v1.4.2: per QualifiedItemId, how many originals the undo can still put back; null when the ledger is too old to know.</summary>
+            public Dictionary<string, int>? OriginalsLeft { get; set; }
+            /// <summary>v1.4.2: things of the backup the player has taken elsewhere, so their tile stays empty.</summary>
+            public int OriginalsTaken { get; set; }
             public int HeldItemsLeftInChests { get; set; }
         }
 
@@ -127,6 +138,7 @@ namespace ValleyDreams.Services
             LoadMovingChestKeys(ctx);
 
             Farm farm = Game1.getFarm();
+            List<ClearedNatureRecord> nature = ListNature(farm);
             bool exterior = report.CanCopyExterior;
             bool interiors = report.CanCopyInteriors;
             try
@@ -154,6 +166,7 @@ namespace ValleyDreams.Services
                 // v1.3.1 (C2): FinalizeMovingChests already stores ledger.ReturnedPlacedItems with the real counts BEFORE
                 // clearing ctx.Returned; re-aggregating here used to overwrite it with an empty list (undo duplicated items).
                 FinalizeMovingChests(farm, ctx);
+                ledger.ClearedNature = nature.Where(piece => !IsStillThere(farm, piece)).ToList();
                 ledger.Metadata.ApplyCompleted = ctx.Result.Success;
                 if (!_rollback.UpdateLedger(ledger, out string ledgerError))
                     ctx.Result.Notes.Add(T("copy.note.ledger_failed", new { error = ledgerError }));
@@ -198,6 +211,8 @@ namespace ValleyDreams.Services
             {
                 RemoveBuildingsAddedByCopy(farm, file.AddedBuildings, ctx);
                 RestoreTerrainFromLedger(farm, file, ctx);
+                ClearEverythingToUndo(farm, backup, ctx);
+                ctx.OriginalsLeft = CountOriginals(farm, file, ctx);
                 ApplyExteriorLayers(farm, backup, options, ctx);
 
                 if (backup.HouseInterior != null)
@@ -206,9 +221,15 @@ namespace ValleyDreams.Services
                 ApplyShedInteriors(farm, backup.ShedInteriors, includeFreeDecor: false, exactTileOnly: true, preferExactTile: true, ctx);
 
                 _freeDecor.ReplaceAllPlacements(file.FreeDecorBackup);
-                int consumed = ConsumeReturnedItemsFromMovingChests(farm, file, ctx.RestoredCounts);
+                int consumed = TakeOutOriginals(farm, file, ctx);
                 if (consumed > 0)
                     ctx.Result.Notes.Add(T("copy.note.returned_consumed", new { count = consumed }));
+                if (ctx.OriginalsTaken > 0)
+                    ctx.Result.Notes.Add(T("copy.note.originals_taken", new { count = ctx.OriginalsTaken }));
+
+                int putBack = PutContentsBack(farm, file, ctx);
+                if (putBack > 0)
+                    ctx.Result.Notes.Add(T("copy.note.contents_back", new { count = putBack }));
                 if (ctx.HeldItemsLeftInChests > 0)
                     ctx.Result.Notes.Add(T("copy.note.rollback_held_in_chests", new { count = ctx.HeldItemsLeftInChests }));
 
@@ -225,6 +246,8 @@ namespace ValleyDreams.Services
                 FinalizeMovingChests(farm, ctx);
             }
 
+            RemoveEmptyMovingChests(farm, file, ctx);
+            RestoreClearedNature(farm, file); // last of all: some of it grew where the Moving Chests stood
             if (ctx.ProtectedKept > 0)
                 ctx.Result.Notes.Add(T("copy.note.protected_kept", new { count = ctx.ProtectedKept }));
 
@@ -427,7 +450,7 @@ namespace ValleyDreams.Services
             ClearLocation(farm, FarmKey, options.CopyExteriorDecorAndFences, options.CopyExteriorDecorAndFences, options.CopyFlooring, ctx);
 
             if (ctx.IsRestore && options.CopyTreesAndGrass)
-                RemoveTreesPlacedByCopy(farm, ctx);
+                RemovePlantsPlacedByCopy(farm, ctx);
 
             if (!ctx.IsRestore && options.CopyTerraforming)
                 ApplyTerrainStep(farm, snap, ctx);
@@ -450,10 +473,10 @@ namespace ValleyDreams.Services
 
             if (options.CopyExteriorDecorAndFences)
             {
+                foreach (DreamFurniture f in RugsFirst(snap.Furniture))
+                    PlaceFurniture(farm, FarmKey, f, ctx);
                 foreach (DreamObject o in snap.Objects)
                     PlaceObject(farm, FarmKey, o, ctx);
-                foreach (DreamFurniture f in snap.Furniture)
-                    PlaceFurniture(farm, FarmKey, f, ctx);
             }
 
             if (!ctx.IsRestore && options.CopyFreeDecor)
@@ -651,6 +674,7 @@ namespace ValleyDreams.Services
                     if (indoors != null)
                     {
                         string key = indoors is DecoratableLocation ? ShedKey(b) : indoors.NameOrUniqueName;
+                        RemoveFixtures(b, indoors);
                         ClearLocation(indoors, key, clearObjects: true, clearFurniture: true, clearFlooring: true, ctx);
                         if (indoors.objects.Pairs.Any() || indoors.furniture.Count > 0)
                         {
@@ -673,6 +697,24 @@ namespace ValleyDreams.Services
                 {
                     _monitor.Log($"[ValleyDreams] Rollback kept building '{rec.BuildingType}': {ex.Message}", LogLevel.Warn);
                     ctx.ProtectedKept++;
+                }
+            }
+        }
+
+        /// <summary>v1.4.2: the feed hopper or the incubator a building is born with leaves with it.</summary>
+        private static void RemoveFixtures(Building b, GameLocation indoors)
+        {
+            List<IndoorItemAdd>? bornWith = b.GetData()?.IndoorItems;
+            if (bornWith == null)
+                return;
+
+            foreach (IndoorItemAdd item in bornWith)
+            {
+                var tile = new Vector2(item.Tile.X, item.Tile.Y);
+                if (indoors.objects.TryGetValue(tile, out StardewValley.Object? fixture) && fixture is not null and not Chest &&
+                    fixture.heldObject.Value == null && fixture.QualifiedItemId == ItemRegistry.QualifyItemId(item.ItemId))
+                {
+                    indoors.objects.Remove(tile);
                 }
             }
         }
@@ -732,10 +774,14 @@ namespace ValleyDreams.Services
 
             var tile = new Vector2(fl.TileX, fl.TileY);
             string? floorItemId = DreamFarmCopyPrecheckService.ResolveFlooringItemId(which);
-            if (ctx.IsRestore && ctx.KeptInPlace.Contains(RecordKey(locKey, KindFlooring, fl.TileX, fl.TileY, floorItemId)))
+            if (ctx.IsRestore && (ctx.KeptInPlace.Contains(RecordKey(locKey, KindFlooring, fl.TileX, fl.TileY, floorItemId)) || !HasOriginal(ctx, floorItemId)))
                 return;
 
-            if (!PrepareTile(loc, tile, allowExistingObject: false, allowExistingFlooring: false) || !loc.isTilePassable(tile))
+            // On an undo the floor also goes back under a machine that was working and therefore never left its place
+            bool canPlace = ctx.IsRestore
+                ? MakeRoomToReturn(loc, locKey, new Rectangle(fl.TileX, fl.TileY, 1, 1), ctx) && !loc.terrainFeatures.ContainsKey(tile)
+                : PrepareTile(loc, tile, allowExistingObject: false, allowExistingFlooring: false) && loc.isTilePassable(tile);
+            if (!canPlace)
                 return;
 
             try
@@ -836,6 +882,7 @@ namespace ValleyDreams.Services
                         Location = farm
                     };
                     farm.terrainFeatures[tile] = grass;
+                    RecordPlaced(ctx, FarmKey, KindGrass, tile, g.GrassType.ToString());
                     ctx.Result.AppliedCount++;
                 }
                 catch (Exception ex)
@@ -856,7 +903,7 @@ namespace ValleyDreams.Services
             return noSpawn == null || string.Equals(noSpawn, "Grass", StringComparison.OrdinalIgnoreCase);
         }
 
-        private void RemoveTreesPlacedByCopy(Farm farm, ApplyContext ctx)
+        private void RemovePlantsPlacedByCopy(Farm farm, ApplyContext ctx)
         {
             if (ctx.Ledger == null)
                 return;
@@ -872,7 +919,8 @@ namespace ValleyDreams.Services
 
                 bool matches =
                     (rec.Kind == KindTree && tf is Tree tree && string.Equals(DreamFarmCopyPrecheckService.ResolveWildTreeSeedId(tree.treeType.Value), rec.QualifiedItemId, StringComparison.OrdinalIgnoreCase)) ||
-                    (rec.Kind == KindFruitTree && tf is FruitTree ft && string.Equals(DreamFarmCopyPrecheckService.QualifyObjectId(ft.treeId.Value), rec.QualifiedItemId, StringComparison.OrdinalIgnoreCase));
+                    (rec.Kind == KindFruitTree && tf is FruitTree ft && string.Equals(DreamFarmCopyPrecheckService.QualifyObjectId(ft.treeId.Value), rec.QualifiedItemId, StringComparison.OrdinalIgnoreCase)) ||
+                    (rec.Kind == KindGrass && tf is Grass grass && grass.grassType.Value.ToString() == rec.QualifiedItemId);
 
                 if (matches)
                     farm.terrainFeatures.Remove(tile);
@@ -893,13 +941,20 @@ namespace ValleyDreams.Services
             }
 
             var tile = new Vector2(o.TileX, o.TileY);
-            if (ctx.IsRestore && ctx.KeptInPlace.Contains(RecordKey(locKey, KindObject, o.TileX, o.TileY, o.QualifiedItemId)))
+            if (ctx.IsRestore &&
+                (ctx.KeptInPlace.Contains(RecordKey(locKey, KindObject, o.TileX, o.TileY, o.QualifiedItemId)) ||
+                 (loc.objects.TryGetValue(tile, out StardewValley.Object? stands) && stands?.QualifiedItemId == o.QualifiedItemId))) // a working machine never left
+            {
                 return;
+            }
 
             try
             {
                 StardewValley.Object? obj = ItemRegistry.Create<StardewValley.Object>(o.QualifiedItemId, allowNull: true);
                 if (obj == null || !(obj.bigCraftable.Value || obj.isPlaceable()) || FarmCopySafetyRules.IsDebris(obj))
+                    return;
+
+                if (ctx.IsRestore && !HasOriginal(ctx, o.QualifiedItemId))
                     return;
 
                 // v1.3.2 (M6): never trap doors, warps, mailbox, or farmers with blocking exterior objects/fences.
@@ -909,15 +964,23 @@ namespace ValleyDreams.Services
                     return;
                 }
 
-                if (!PrepareTile(loc, tile, allowExistingObject: false, allowExistingFlooring: true) ||
-                    !loc.CanItemBePlacedHere(tile, obj.isPassable()))
-                {
+                bool canPlace = ctx.IsRestore
+                    ? MakeRoomToReturn(loc, locKey, new Rectangle(o.TileX, o.TileY, 1, 1), ctx) && !loc.objects.ContainsKey(tile)
+                    : PrepareTile(loc, tile, allowExistingObject: false, allowExistingFlooring: true) && loc.CanItemBePlacedHere(tile, obj.isPassable());
+                if (!canPlace)
                     return;
-                }
 
                 // Vanilla placement creates the right subclass (Fence, Chest, Torch, Sign, Sprinkler...)
                 if (!obj.placementAction(loc, (int)tile.X * Game1.tileSize, (int)tile.Y * Game1.tileSize, Game1.player))
-                    return;
+                {
+                    if (!ctx.IsRestore || PlacedObjects.Create(o.QualifiedItemId, tile) is not { } stoodHere)
+                        return;
+
+                    // It stood here before, however the player managed to put it
+                    stoodHere.Location = loc;
+                    stoodHere.TileLocation = tile;
+                    loc.objects[tile] = stoodHere;
+                }
 
                 if (!loc.objects.TryGetValue(tile, out StardewValley.Object? placed) || placed == null)
                     return;
@@ -926,9 +989,15 @@ namespace ValleyDreams.Services
                 if (placed is Chest chest && !string.IsNullOrWhiteSpace(o.ChestColorHex))
                     chest.playerChoiceColor.Value = DreamHostAppearance.ParseHexColor(o.ChestColorHex, Color.Black);
                 else if (placed is Sign sign && !string.IsNullOrWhiteSpace(o.SignDisplayItemId) && ItemRegistry.Exists(o.SignDisplayItemId))
-                    sign.displayItem.Value = ItemRegistry.Create(o.SignDisplayItemId, allowNull: true);
+                    PlacedObjects.ShowOnSign(sign, ItemRegistry.Create(o.SignDisplayItemId, allowNull: true));
+                else if (placed is Mannequin mannequin && o.Facing is { } facing)
+                    mannequin.facing.Value = Math.Clamp(facing, 0, 3);
+                else if (o.IsLit is { } lit)
+                    PlacedObjects.SetLit(placed, lit);
 
                 RecordPlaced(ctx, locKey, KindObject, tile, placed.QualifiedItemId);
+                if (ctx.IsRestore)
+                    ctx.Recreated.Add(RecordKey(locKey, KindObject, o.TileX, o.TileY, placed.QualifiedItemId));
                 CountRestored(ctx, o.QualifiedItemId);
                 ctx.Result.AppliedCount++;
             }
@@ -953,8 +1022,13 @@ namespace ValleyDreams.Services
             if (!loc.isTileOnMap(tile))
                 return;
 
-            if (ctx.IsRestore && ctx.KeptInPlace.Contains(RecordKey(locKey, KindFurniture, f.TileX, f.TileY, f.QualifiedItemId)))
+            if (ctx.IsRestore &&
+                (ctx.KeptInPlace.Contains(RecordKey(locKey, KindFurniture, f.TileX, f.TileY, f.QualifiedItemId)) ||
+                 loc.furniture.Any(stands => stands != null && stands.TileLocation == tile && stands.QualifiedItemId == f.QualifiedItemId) || // beds never left
+                 !HasOriginal(ctx, f.QualifiedItemId)))
+            {
                 return;
+            }
 
             try
             {
@@ -977,9 +1051,18 @@ namespace ValleyDreams.Services
                     return;
                 }
 
-                ClearSoftObstaclesInRect(loc, f.TileX, f.TileY, Math.Max(1, furn.getTilesWide()), Math.Max(1, furn.getTilesHigh()));
-                if (!furn.canBePlacedHere(loc, tile, CollisionMask.All, false))
-                    return;
+                var footprint = new Rectangle(f.TileX, f.TileY, Math.Max(1, furn.getTilesWide()), Math.Max(1, furn.getTilesHigh()));
+                if (ctx.IsRestore)
+                {
+                    if (!MakeRoomToReturn(loc, locKey, footprint, ctx))
+                        return;
+                }
+                else
+                {
+                    ClearSoftObstaclesInRect(loc, footprint.X, footprint.Y, footprint.Width, footprint.Height);
+                    if (!furn.canBePlacedHere(loc, tile, CollisionMask.All, false))
+                        return;
+                }
 
                 furn.updateDrawPosition();
                 if (f.IsOn)
@@ -1043,6 +1126,8 @@ namespace ValleyDreams.Services
                 loc.furniture.Add(furn);
                 furn.addLights();
                 RecordPlaced(ctx, locKey, KindFurniture, tile, furn.QualifiedItemId);
+                if (ctx.IsRestore)
+                    ctx.Recreated.Add(RecordKey(locKey, KindFurniture, f.TileX, f.TileY, furn.QualifiedItemId));
                 CountRestored(ctx, f.QualifiedItemId);
                 ctx.Result.AppliedCount++;
             }
@@ -1179,7 +1264,7 @@ namespace ValleyDreams.Services
 
             foreach (DreamFlooring fl in snap.Flooring)
                 PlaceFlooring(interior, locKey, fl, ctx);
-            foreach (DreamFurniture f in snap.Furniture)
+            foreach (DreamFurniture f in RugsFirst(snap.Furniture))
                 PlaceFurniture(interior, locKey, f, ctx);
             foreach (DreamObject o in snap.Objects)
                 PlaceObject(interior, locKey, o, ctx);
@@ -1215,6 +1300,9 @@ namespace ValleyDreams.Services
         /// </summary>
         private void ClearLocation(GameLocation loc, string locKey, bool clearObjects, bool clearFurniture, bool clearFlooring, ApplyContext ctx)
         {
+            if (!ctx.ClearedLocations.Add(locKey))
+                return;
+
             if (clearObjects)
             {
                 foreach (KeyValuePair<Vector2, StardewValley.Object> pair in loc.objects.Pairs.ToList())
@@ -1227,7 +1315,10 @@ namespace ValleyDreams.Services
                     if (obj.questItem.Value || !(obj.bigCraftable.Value || obj.isPlaceable()) || FarmCopySafetyRules.IsDebris(obj))
                         continue;
 
-                    if (FarmCopySafetyRules.IsInProgressMachine(obj) || FarmCopySafetyRules.IsUnmovableSpecialChest(obj))
+                    string objKey = RecordKey(locKey, KindObject, (int)tile.X, (int)tile.Y, obj.QualifiedItemId);
+                    bool silent = ctx.IsRestore && ctx.SilentKeys.Contains(objKey);
+                    bool working = FarmCopySafetyRules.IsInProgressMachine(obj);
+                    if ((working && !(silent && FarmCopySafetyRules.WorksByItself(obj))) || FarmCopySafetyRules.IsUnmovableSpecialChest(obj))
                     {
                         ctx.ProtectedKept++;
                         continue;
@@ -1235,11 +1326,17 @@ namespace ValleyDreams.Services
 
                     try
                     {
-                        string objKey = RecordKey(locKey, KindObject, (int)tile.X, (int)tile.Y, obj.QualifiedItemId);
-                        bool silent = ctx.IsRestore && ctx.SilentKeys.Contains(objKey);
-                        if (TryKeepBackupItemInPlace(ctx, objKey, obj.QualifiedItemId, silent))
+                        // A bee house of the copy goes with its copy: the half-made honey in it is nobody's
+                        if (working)
+                        {
+                            obj.heldObject.Value = null;
+                            obj.MinutesUntilReady = 0;
+                        }
+
+                        if (TryKeepBackupItemInPlace(ctx, objKey, silent))
                             continue;
 
+                        NoteContents(ctx, locKey, KindObject, (int)tile.X, (int)tile.Y, obj);
                         EvacuateObjectContents(obj, ctx.Evacuated);
                         obj.performRemoveAction();
                         loc.objects.Remove(tile);
@@ -1273,14 +1370,10 @@ namespace ValleyDreams.Services
                         int ty = (int)furn.TileLocation.Y;
                         string furnKey = RecordKey(locKey, KindFurniture, tx, ty, furn.QualifiedItemId);
                         bool silent = ctx.IsRestore && ctx.SilentKeys.Contains(furnKey);
-                        if (TryKeepBackupItemInPlace(ctx, furnKey, furn.QualifiedItemId, silent))
-                        {
-                            // Same furniture the copy re-placed on its original tile: drop only the copy-created held/tank items
-                            if (silent)
-                                RemoveCopyCreatedFurnitureContents(furn, locKey, tx, ty, ctx);
+                        if (TryKeepBackupItemInPlace(ctx, furnKey, silent))
                             continue;
-                        }
 
+                        NoteContents(ctx, locKey, KindFurniture, tx, ty, furn);
                         EvacuateFurnitureContents(furn, locKey, tx, ty, silent, ctx);
                         furn.performRemoveAction();
                         loc.furniture.Remove(furn);
@@ -1306,7 +1399,7 @@ namespace ValleyDreams.Services
                     string? itemId = DreamFarmCopyPrecheckService.ResolveFlooringItemId(flooring.whichFloor.Value);
                     string floorKey = RecordKey(locKey, KindFlooring, (int)pair.Key.X, (int)pair.Key.Y, itemId);
                     bool silent = ctx.IsRestore && ctx.SilentKeys.Contains(floorKey);
-                    if (TryKeepBackupItemInPlace(ctx, floorKey, itemId, silent))
+                    if (TryKeepBackupItemInPlace(ctx, floorKey, silent))
                         continue;
 
                     loc.terrainFeatures.Remove(pair.Key);
@@ -1325,6 +1418,16 @@ namespace ValleyDreams.Services
             {
                 if (chest.SpecialChestType != Chest.SpecialChestTypes.JunimoChest)
                     MoveAllItems(chest.Items, evacuated);
+                return;
+            }
+
+            if (obj is Mannequin mannequin)
+            {
+                // v1.4.2: its clothes were left on it, and lost when the undo re-created the mannequin
+                Undress(mannequin.hat, evacuated);
+                Undress(mannequin.shirt, evacuated);
+                Undress(mannequin.pants, evacuated);
+                Undress(mannequin.boots, evacuated);
                 return;
             }
 
@@ -1349,6 +1452,27 @@ namespace ValleyDreams.Services
             evacuated.Add(held);
         }
 
+        private static void Undress<T>(NetRef<T> piece, List<Item> evacuated)
+            where T : Item
+        {
+            if (piece.Value == null)
+                return;
+
+            evacuated.Add(piece.Value);
+            piece.Value = null!;
+        }
+
+        /// <summary>v1.4.2: takes note of what a container holds right before the copy empties it.</summary>
+        private static void NoteContents(ApplyContext ctx, string locKey, string kind, int x, int y, StardewValley.Object container)
+        {
+            if (ctx.IsRestore || ctx.Ledger == null)
+                return;
+
+            ContainerContentsRecord? record = FarmCopyContentsLedger.Describe(locKey, kind, x, y, container);
+            if (record != null)
+                ctx.Ledger.Contents.Add(record);
+        }
+
         private static void EvacuateFurnitureContents(Furniture furn, string locKey, int tx, int ty, bool silentFurniture, ApplyContext ctx)
         {
             StardewValley.Object? held = furn.heldObject.Value;
@@ -1360,9 +1484,7 @@ namespace ValleyDreams.Services
                     ctx.Evacuated.Add(held);
             }
 
-            if (furn is StorageFurniture storage)
-                MoveAllItems(storage.heldItems, ctx.Evacuated);
-
+            // A fish tank is a StorageFurniture too: it goes first, or the fish the copy created would be handed out for free
             if (furn is FishTankFurniture tank)
             {
                 foreach (Item? item in tank.heldItems.ToList())
@@ -1376,6 +1498,10 @@ namespace ValleyDreams.Services
                 }
 
                 tank.heldItems.Clear();
+            }
+            else if (furn is StorageFurniture storage)
+            {
+                MoveAllItems(storage.heldItems, ctx.Evacuated);
             }
         }
 
@@ -1423,6 +1549,8 @@ namespace ValleyDreams.Services
 
             ctx.Evacuated.Clear();
             ctx.Returned.Clear();
+            if (ctx.IsRestore && ctx.Ledger != null)
+                all = TopUpMovingChests(farm, ctx.Ledger, all);
             if (all.Count == 0)
                 return;
 
@@ -1443,6 +1571,159 @@ namespace ValleyDreams.Services
                 ctx.Ledger?.MovingChests.AddRange(spawned);
                 RegisterMovingChests(spawned);
                 ctx.Result.Notes.Add(T("copy.hud.moving_chests", new { count = spawned.Count }));
+            }
+        }
+
+        /// <summary>v1.4.2: an undo first uses the room left in the Moving Chests that are already there.</summary>
+        private static List<Item> TopUpMovingChests(Farm farm, RollbackSaveFile file, List<Item> items)
+        {
+            var left = new List<Item>();
+            List<Chest> chests = LiveMovingChests(farm, file).Select(found => found.Chest).ToList();
+            foreach (Item item in items)
+            {
+                Item? pending = item;
+                foreach (Chest chest in chests)
+                {
+                    pending = chest.addItem(pending);
+                    if (pending == null)
+                        break;
+                }
+
+                if (pending != null)
+                    left.Add(pending);
+            }
+
+            return left;
+        }
+
+        /// <summary>The Moving Chests of this copy that are still in place and that nobody has open right now.</summary>
+        private static IEnumerable<(Vector2 Tile, Chest Chest)> LiveMovingChests(Farm farm, RollbackSaveFile file)
+        {
+            foreach (MovingChestRecord rec in file.MovingChests)
+            {
+                var tile = new Vector2(rec.TileX, rec.TileY);
+                if (farm.objects.TryGetValue(tile, out StardewValley.Object? o) && o is Chest chest &&
+                    chest.SpecialChestType != Chest.SpecialChestTypes.JunimoChest && !chest.GetMutex().IsLocked())
+                {
+                    yield return (tile, chest);
+                }
+            }
+        }
+
+        /// <summary>v1.4.2: refills the chests, machines, furniture and mannequins that are standing again.</summary>
+        private int PutContentsBack(Farm farm, RollbackSaveFile file, ApplyContext ctx)
+        {
+            if (file.Contents.Count == 0)
+                return 0;
+
+            var stock = new FarmCopyContentsLedger.ItemStock();
+            foreach ((_, Chest chest) in LiveMovingChests(farm, file))
+                stock.AddSource(chest.Items);
+            stock.AddSource(ctx.Evacuated);
+            stock.AddSource(ctx.Returned);
+
+            int moved = FarmCopyContentsLedger.PutBack(
+                file.Contents,
+                key => FindCopyLocation(farm, key),
+                record => ctx.Recreated.Contains(RecordKey(record.LocationKey, record.Kind, record.TileX, record.TileY, record.QualifiedItemId)),
+                stock,
+                _monitor,
+                out int intoFurniture);
+
+            ctx.HeldItemsLeftInChests = Math.Max(0, ctx.HeldItemsLeftInChests - intoFurniture);
+            return moved;
+        }
+
+        private static GameLocation? FindCopyLocation(Farm farm, string locKey)
+        {
+            if (string.Equals(locKey, FarmKey, StringComparison.OrdinalIgnoreCase))
+                return farm;
+            if (string.Equals(locKey, HouseKey, StringComparison.OrdinalIgnoreCase))
+                return Utility.getHomeOfFarmer(Game1.player);
+
+            foreach (Building b in farm.buildings)
+            {
+                if (b != null && FreeDecorService.IsShedBuilding(b) && string.Equals(ShedKey(b), locKey, StringComparison.OrdinalIgnoreCase))
+                    return b.GetIndoors();
+            }
+
+            return null;
+        }
+
+        /// <summary>v1.4.2: the Moving Chests this copy left by the porch go away once everything is back in its place.</summary>
+        private void RemoveEmptyMovingChests(Farm farm, RollbackSaveFile file, ApplyContext ctx)
+        {
+            int kept = 0;
+            bool removed = false;
+            foreach ((Vector2 tile, Chest chest) in LiveMovingChests(farm, file).ToList())
+            {
+                chest.clearNulls();
+                if (chest.Items.Count > 0)
+                {
+                    kept++;
+                    continue;
+                }
+
+                farm.objects.Remove(tile);
+                removed = true;
+            }
+
+            if (removed)
+                RegisterMovingChests(new List<MovingChestRecord>());
+            if (kept > 0 && ctx.Result.MovingChestsSpawned == 0)
+                ctx.Result.Notes.Add(T("copy.hud.moving_chests", new { count = kept }));
+        }
+
+        // ---------------- Weeds, stones and twigs ----------------
+
+        /// <summary>v1.4.2: every weed, stone and twig lying on the farm right now.</summary>
+        private static List<ClearedNatureRecord> ListNature(Farm farm)
+        {
+            var nature = new List<ClearedNatureRecord>();
+            foreach (KeyValuePair<Vector2, StardewValley.Object> pair in farm.objects.Pairs)
+            {
+                if (!FarmCopySafetyRules.IsDebris(pair.Value))
+                    continue;
+
+                nature.Add(new ClearedNatureRecord
+                {
+                    QualifiedItemId = pair.Value.QualifiedItemId,
+                    TileX = (int)pair.Key.X,
+                    TileY = (int)pair.Key.Y,
+                    Flipped = pair.Value.Flipped,
+                    Stack = pair.Value.Stack,
+                    Toughness = pair.Value.MinutesUntilReady
+                });
+            }
+
+            return nature;
+        }
+
+        private static bool IsStillThere(Farm farm, ClearedNatureRecord piece)
+        {
+            return farm.objects.TryGetValue(new Vector2(piece.TileX, piece.TileY), out StardewValley.Object? live) &&
+                   live?.QualifiedItemId == piece.QualifiedItemId;
+        }
+
+        /// <summary>v1.4.2: puts back only what the copy cleared, and only where nothing stands now.</summary>
+        private static void RestoreClearedNature(Farm farm, RollbackSaveFile file)
+        {
+            foreach (ClearedNatureRecord o in file.ClearedNature)
+            {
+                var tile = new Vector2(o.TileX, o.TileY);
+                if (!farm.isTileOnMap(tile) || farm.objects.ContainsKey(tile) || farm.GetFurnitureAt(tile) != null || farm.getBuildingAt(tile) != null ||
+                    farm.terrainFeatures.ContainsKey(tile) || IsBlockedByLargeFeature(farm, tile) || IsFarmerOnTile(farm, tile))
+                {
+                    continue;
+                }
+
+                if (ItemRegistry.Create(o.QualifiedItemId, allowNull: true) is not StardewValley.Object debris)
+                    continue;
+
+                debris.Flipped = o.Flipped;
+                debris.Stack = Math.Max(1, o.Stack);
+                debris.MinutesUntilReady = o.Toughness;
+                farm.objects[tile] = debris;
             }
         }
 
@@ -1634,47 +1915,77 @@ namespace ValleyDreams.Services
         }
 
         /// <summary>
-        /// Restore mode: an item that sits exactly where the backup recorded it (same tile and id) is left in place
-        /// instead of being sent to a Moving Chest and re-created (which duplicated every original the copy never
-        /// touched). When the copy itself placed that same item there (silent), the original is still in a Moving
-        /// Chest, so it counts as restored and exactly one is consumed from the chest.
+        /// Restore mode: an item that sits exactly where the backup recorded it (same tile and id) is left in place, unless
+        /// the copy itself put it there: that one goes, and the original comes back from its Moving Chest with its own colour.
         /// </summary>
-        private static bool TryKeepBackupItemInPlace(ApplyContext ctx, string key, string? qid, bool silent)
+        private static bool TryKeepBackupItemInPlace(ApplyContext ctx, string key, bool silent)
         {
-            if (!ctx.IsRestore || !ctx.BackupKeys.Contains(key) || !ctx.KeptInPlace.Add(key))
-                return false;
-
-            if (silent)
-                CountRestored(ctx, qid);
-            return true;
+            return ctx.IsRestore && !silent && ctx.BackupKeys.Contains(key) && ctx.KeptInPlace.Add(key);
         }
 
-        private static void RemoveCopyCreatedFurnitureContents(Furniture furn, string locKey, int tx, int ty, ApplyContext ctx)
+        // ---------------- Undo: only originals go back, nothing is ever made anew (v1.4.2) ----------------
+
+        /// <summary>
+        /// Clears every location the undo puts back before it puts anything back, so that whatever the player has set
+        /// elsewhere in the meantime, even in another building, is found and returns to its place instead of being made twice.
+        /// </summary>
+        private void ClearEverythingToUndo(Farm farm, DreamFarmSnapshot backup, ApplyContext ctx)
         {
-            StardewValley.Object? held = furn.heldObject.Value;
-            if (held != null && ctx.SilentKeys.Contains(RecordKey(locKey, KindFurnitureHeld, tx, ty, held.QualifiedItemId)))
+            ClearLocation(farm, FarmKey, clearObjects: true, clearFurniture: true, clearFlooring: true, ctx);
+            if (backup.HouseInterior != null && Utility.getHomeOfFarmer(Game1.player) is { } home)
+                ClearLocation(home, HouseKey, clearObjects: true, clearFurniture: true, clearFlooring: true, ctx);
+
+            foreach (Building b in farm.buildings.ToList())
             {
-                furn.heldObject.Value = null;
-                ctx.HeldItemsLeftInChests++;
+                if (b == null || !FreeDecorService.IsShedBuilding(b) || b.GetIndoors() is not DecoratableLocation shed)
+                    continue;
+
+                bool inBackup = backup.ShedInteriors.Any(s =>
+                    DreamFarmCopyPrecheckService.IsShedInterior(s) && s.SourceBuildingTileX == b.tileX.Value && s.SourceBuildingTileY == b.tileY.Value);
+                if (inBackup)
+                    ClearLocation(shed, ShedKey(b), clearObjects: true, clearFurniture: true, clearFlooring: true, ctx);
+            }
+        }
+
+        /// <summary>Per id, how many of the things the copy took away are at hand: in the Moving Chests or just picked up.</summary>
+        private static Dictionary<string, int>? CountOriginals(Farm farm, RollbackSaveFile file, ApplyContext ctx)
+        {
+            // Legacy v1.3.0 ledgers did not write down what the copy had taken away
+            if (file.LedgerVersion < 2 && file.ReturnedPlacedItems.Count == 0)
+                return null;
+
+            var atHand = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            void Count(Item? item)
+            {
+                if (item != null)
+                    atHand[item.QualifiedItemId] = (atHand.TryGetValue(item.QualifiedItemId, out int c) ? c : 0) + Math.Max(1, item.Stack);
             }
 
-            if (furn is FishTankFurniture tank)
+            foreach (Item item in ctx.Returned)
+                Count(item);
+            foreach ((_, Chest chest) in LiveMovingChests(farm, file))
             {
-                int before = tank.heldItems.Count;
-                for (int i = tank.heldItems.Count - 1; i >= 0; i--)
-                {
-                    Item? item = tank.heldItems[i];
-                    if (item != null && ctx.SilentKeys.Contains(RecordKey(locKey, KindTankItem, tx, ty, item.QualifiedItemId)))
-                        tank.heldItems.RemoveAt(i);
-                }
-
-                if (tank.heldItems.Count != before)
-                {
-                    ctx.HeldItemsLeftInChests += before - tank.heldItems.Count;
-                    tank.ResetFish();
-                    tank.UpdateDecorAndFish();
-                }
+                foreach (Item? item in chest.Items)
+                    Count(item);
             }
+
+            var originals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (ReturnedItemRecord taken in file.ReturnedPlacedItems)
+            {
+                if (!string.IsNullOrWhiteSpace(taken.QualifiedItemId) && atHand.TryGetValue(taken.QualifiedItemId, out int found))
+                    originals[taken.QualifiedItemId] = Math.Min(taken.Count, found);
+            }
+
+            return originals;
+        }
+
+        private static bool HasOriginal(ApplyContext ctx, string? qid)
+        {
+            if (ctx.OriginalsLeft == null || (qid != null && ctx.OriginalsLeft.TryGetValue(qid, out int left) && left > 0))
+                return true;
+
+            ctx.OriginalsTaken++;
+            return false;
         }
 
         private static void CountRestored(ApplyContext ctx, string? qid)
@@ -1683,65 +1994,43 @@ namespace ValleyDreams.Services
                 return;
 
             ctx.RestoredCounts[qid] = (ctx.RestoredCounts.TryGetValue(qid, out int c) ? c : 0) + 1;
+            if (ctx.OriginalsLeft != null && ctx.OriginalsLeft.TryGetValue(qid, out int left))
+                ctx.OriginalsLeft[qid] = left - 1;
         }
 
-        /// <summary>
-        /// Rollback re-creates the player's original objects, so the copies of those same items handed back in
-        /// Moving Chests are taken out again. v1.3.1 (A1): only what was REALLY re-placed is consumed, capped by what the
-        /// ledger says the copy returned for that id; an original that could not be re-placed stays in the chest.
-        /// </summary>
-        private int ConsumeReturnedItemsFromMovingChests(Farm farm, RollbackSaveFile file, Dictionary<string, int> restoredCounts)
+        /// <summary>Whatever stands again on the farm leaves the pile it came from: first what was just picked up, then the Moving Chests.</summary>
+        private static int TakeOutOriginals(Farm farm, RollbackSaveFile file, ApplyContext ctx)
         {
-            if (restoredCounts.Count == 0 || file.MovingChests.Count == 0)
-                return 0;
-
-            var ledgerCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (ReturnedItemRecord r in file.ReturnedPlacedItems)
+            var remaining = new Dictionary<string, int>(ctx.RestoredCounts, StringComparer.OrdinalIgnoreCase);
+            int taken = TakeOut(ctx.Returned, remaining);
+            foreach ((_, Chest chest) in LiveMovingChests(farm, file))
             {
-                if (!string.IsNullOrWhiteSpace(r.QualifiedItemId) && r.Count > 0)
-                    ledgerCounts[r.QualifiedItemId] = (ledgerCounts.TryGetValue(r.QualifiedItemId, out int c) ? c : 0) + r.Count;
+                chest.clearNulls();
+                taken += TakeOut(chest.Items, remaining);
             }
 
-            // Legacy v1.3.0 ledgers always stored an empty list (C2): fall back to the exact re-placed counts
-            bool legacyLedger = file.LedgerVersion < 2 && ledgerCounts.Count == 0;
+            return taken;
+        }
 
-            var remaining = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (KeyValuePair<string, int> restored in restoredCounts)
+        private static int TakeOut(IList<Item> pile, Dictionary<string, int> remaining)
+        {
+            int taken = 0;
+            for (int i = pile.Count - 1; i >= 0; i--)
             {
-                int cap = legacyLedger ? restored.Value : (ledgerCounts.TryGetValue(restored.Key, out int l) ? l : 0);
-                int need = Math.Min(restored.Value, cap);
-                if (need > 0)
-                    remaining[restored.Key] = need;
-            }
-
-            if (remaining.Count == 0)
-                return 0;
-
-            int consumed = 0;
-            foreach (MovingChestRecord rec in file.MovingChests)
-            {
-                if (!farm.objects.TryGetValue(new Vector2(rec.TileX, rec.TileY), out StardewValley.Object? o) || o is not Chest chest)
+                Item item = pile[i];
+                if (item == null || !remaining.TryGetValue(item.QualifiedItemId, out int need) || need <= 0)
                     continue;
 
-                for (int i = chest.Items.Count - 1; i >= 0; i--)
-                {
-                    Item? item = chest.Items[i];
-                    if (item == null || !remaining.TryGetValue(item.QualifiedItemId, out int need) || need <= 0)
-                        continue;
-
-                    int take = Math.Min(need, item.Stack);
-                    remaining[item.QualifiedItemId] = need - take;
-                    consumed += take;
-                    if (take >= item.Stack)
-                        chest.Items.RemoveAt(i);
-                    else
-                        item.Stack -= take;
-                }
-
-                chest.clearNulls();
+                int take = Math.Min(need, Math.Max(1, item.Stack));
+                remaining[item.QualifiedItemId] = need - take;
+                taken += take;
+                if (take >= item.Stack)
+                    pile.RemoveAt(i);
+                else
+                    item.Stack -= take;
             }
 
-            return consumed;
+            return taken;
         }
 
         private static List<ReturnedItemRecord> AggregateReturned(List<Item> returned)
@@ -1828,6 +2117,65 @@ namespace ValleyDreams.Services
         /// True when the tile can receive new content. Grass and debris on it are cleared; anything else
         /// (crops, trees, protected objects, buildings, water, boulders, bushes) blocks the tile.
         /// </summary>
+        /// <summary>v1.4.2: rugs go down first; the game refuses to slip one under something that is already standing.</summary>
+        private static IEnumerable<DreamFurniture> RugsFirst(List<DreamFurniture> furniture)
+        {
+            return furniture.OrderBy(f => IsRug(f) ? 0 : 1);
+        }
+
+        private static bool IsRug(DreamFurniture f)
+        {
+            return !string.IsNullOrWhiteSpace(f.QualifiedItemId) &&
+                   ItemRegistry.Exists(f.QualifiedItemId) &&
+                   ItemRegistry.Create(f.QualifiedItemId, allowNull: true) is Furniture { furniture_type.Value: Furniture.rug };
+        }
+
+        /// <summary>
+        /// v1.4.2: an undo puts things back where they stood, even where the game would not let the player put them today.
+        /// Only something newer standing there keeps them in their Moving Chest.
+        /// </summary>
+        private static bool MakeRoomToReturn(GameLocation loc, string locKey, Rectangle area, ApplyContext ctx)
+        {
+            for (int x = area.X; x < area.Right; x++)
+            {
+                for (int y = area.Y; y < area.Bottom; y++)
+                {
+                    var tile = new Vector2(x, y);
+                    if (!loc.isTileOnMap(tile) || IsBlockedByLargeFeature(loc, tile))
+                        return false;
+
+                    if (loc.getBuildingAt(tile) is { } building && !WasThereBefore(building, ctx))
+                        return false;
+
+                    if (loc.objects.TryGetValue(tile, out StardewValley.Object? obj) && obj != null)
+                    {
+                        if (FarmCopySafetyRules.IsDebris(obj))
+                            loc.objects.Remove(tile);
+                        else if (!ctx.BackupKeys.Contains(RecordKey(locKey, KindObject, x, y, obj.QualifiedItemId)))
+                            return false;
+                    }
+
+                    if (loc.terrainFeatures.TryGetValue(tile, out TerrainFeature? tf))
+                    {
+                        if (tf is Grass)
+                            loc.terrainFeatures.Remove(tile);
+                        else if (tf is Tree or FruitTree or HoeDirt { crop: not null })
+                            return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static bool WasThereBefore(Building building, ApplyContext ctx)
+        {
+            return ctx.Ledger?.Backup?.Buildings?.Any(b =>
+                b.TileX == building.tileX.Value &&
+                b.TileY == building.tileY.Value &&
+                string.Equals(b.BuildingType, building.buildingType.Value, StringComparison.OrdinalIgnoreCase)) == true;
+        }
+
         private static bool PrepareTile(GameLocation loc, Vector2 tile, bool allowExistingObject, bool allowExistingFlooring)
         {
             int x = (int)tile.X;
@@ -1835,7 +2183,8 @@ namespace ValleyDreams.Services
             if (!loc.isTileOnMap(tile) || loc.isWaterTile(x, y) || loc.getBuildingAt(tile) != null || IsBlockedByLargeFeature(loc, tile))
                 return false;
 
-            if (loc.GetFurnitureAt(tile) != null)
+            // A rug does not take up the tile: chests and machines can stand on it
+            if (loc.GetFurnitureAt(tile) is { } standing && !standing.isPassable())
                 return false;
 
             if (loc.objects.TryGetValue(tile, out StardewValley.Object? obj) && obj != null)
@@ -1937,7 +2286,7 @@ namespace ValleyDreams.Services
             if (!Context.IsWorldReady || string.IsNullOrWhiteSpace(message))
                 return;
 
-            Game1.addHUDMessage(new HUDMessage(message, success ? HUDMessage.achievement_type : HUDMessage.error_type));
+            DreamNotice.Show(message, success ? HUDMessage.achievement_type : HUDMessage.error_type);
         }
 
         private string T(string key, object? tokens = null)

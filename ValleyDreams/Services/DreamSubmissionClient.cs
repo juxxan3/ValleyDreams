@@ -14,6 +14,7 @@ using StardewModdingAPI;
 using StardewValley;
 using ValleyDreams.Config;
 using ValleyDreams.Models;
+using ValleyDreams.UI;
 
 namespace ValleyDreams.Services
 {
@@ -52,7 +53,6 @@ namespace ValleyDreams.Services
     public sealed class DreamSubmissionClient
     {
         private const int CooldownSeconds = 10;
-        private const string ClientVersionHeaderValue = "1.3.3";
         private const int TargetMaxUploadBytes = 700_000;
         private const int MinAllowedPreviewBase64Chars = 12_000;
         private const int MaxPreviewRawBytes = 375_000;
@@ -153,6 +153,8 @@ namespace ValleyDreams.Services
 
         public bool IsCloudOnlineEnabled => TryGetValidBaseUrl(out _);
 
+        private readonly string _clientVersion;
+
         public DreamSubmissionClient(
             IModHelper helper,
             IMonitor monitor,
@@ -165,6 +167,7 @@ namespace ValleyDreams.Services
             _getConfig = getConfig;
             _catalog = catalog;
             _exporter = exporter;
+            _clientVersion = helper.ModRegistry.Get(helper.ModRegistry.ModID)?.Manifest.Version.ToString() ?? "unknown";
 
             if (DateTime.TryParse(
                     _catalog.Prefs.LastSubmittedAtUtc,
@@ -242,7 +245,7 @@ namespace ValleyDreams.Services
 
             while (_pendingToasts.TryDequeue(out var toast))
             {
-                Game1.addHUDMessage(new HUDMessage(toast.Message, toast.HudType));
+                DreamNotice.Show(toast.Message, toast.HudType);
             }
         }
 
@@ -253,7 +256,7 @@ namespace ValleyDreams.Services
 
             try
             {
-                return DesktopClipboard.SetText(dreamCode);
+                return DeviceClipboard.SetText(dreamCode);
             }
             catch
             {
@@ -591,7 +594,7 @@ namespace ValleyDreams.Services
             {
                 Content = new StringContent(bodyJson, Encoding.UTF8, "application/json")
             };
-            request.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+            request.Headers.Add("X-ValleyDreams-Version", _clientVersion);
             if (!string.IsNullOrWhiteSpace(editToken))
                 request.Headers.Add("X-Edit-Token", editToken);
 
@@ -641,7 +644,10 @@ namespace ValleyDreams.Services
             _pendingMainThreadActions.Enqueue(() => _catalog.MarkSubmittedNow());
             TryCopyDreamCodeToClipboard(dreamCode);
 
-            string successKey = wasUpdated ? "submit.online_updated" : "submit.online_success";
+            // v1.4.2: the server may keep a new farm out of the public list until somebody approves it. The code works from the
+            // first moment, so the player has to know both things instead of looking for a farm that is not in the album yet
+            bool waitsForApproval = string.Equals(ExtractStringProperty(responseBody, "status"), "unlisted", StringComparison.OrdinalIgnoreCase);
+            string successKey = waitsForApproval ? "submit.online_pending" : wasUpdated ? "submit.online_updated" : "submit.online_success";
             string successMsg = _helper.Translation.Get(successKey, new { code = dreamCode });
             SetCompleted(true, successMsg, receiptId);
             EnqueueToast(successMsg, HUDMessage.achievement_type);
@@ -684,7 +690,7 @@ namespace ValleyDreams.Services
                 try
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Get, fetchUrl);
-                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    req.Headers.Add("X-ValleyDreams-Version", _clientVersion);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
                     if (resp.StatusCode == HttpStatusCode.NotFound)
@@ -821,7 +827,7 @@ namespace ValleyDreams.Services
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Delete, deleteUrl);
                     req.Headers.Add("X-Edit-Token", editToken);
-                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    req.Headers.Add("X-ValleyDreams-Version", _clientVersion);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
                     _monitor.Log($"[ValleyDreams] Cloud DELETE {normCode} returned HTTP {(int)resp.StatusCode}.", LogLevel.Info);
@@ -870,7 +876,7 @@ namespace ValleyDreams.Services
                 try
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Get, catalogUrl);
-                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    req.Headers.Add("X-ValleyDreams-Version", _clientVersion);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
                     if (!resp.IsSuccessStatusCode)
@@ -1028,7 +1034,7 @@ namespace ValleyDreams.Services
                     {
                         Content = new StringContent(bodyJson, Encoding.UTF8, "application/json")
                     };
-                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    req.Headers.Add("X-ValleyDreams-Version", _clientVersion);
                     if (!string.IsNullOrWhiteSpace(editToken))
                         req.Headers.Add("X-Edit-Token", editToken);
 
@@ -1162,7 +1168,7 @@ namespace ValleyDreams.Services
                 try
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Get, statsUrl);
-                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    req.Headers.Add("X-ValleyDreams-Version", _clientVersion);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
                     if (!resp.IsSuccessStatusCode)
@@ -1253,7 +1259,7 @@ namespace ValleyDreams.Services
                     {
                         Content = new StringContent(payload, Encoding.UTF8, "application/json")
                     };
-                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    req.Headers.Add("X-ValleyDreams-Version", _clientVersion);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
                     bool ok = resp.IsSuccessStatusCode;
@@ -1303,7 +1309,7 @@ namespace ValleyDreams.Services
                 try
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
-                    req.Headers.Add("X-ValleyDreams-Version", ClientVersionHeaderValue);
+                    req.Headers.Add("X-ValleyDreams-Version", _clientVersion);
 
                     using HttpResponseMessage resp = await SharedHttp.SendAsync(req).ConfigureAwait(false);
                     string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);

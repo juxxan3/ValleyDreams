@@ -28,7 +28,7 @@ namespace ValleyDreams.UI
         private readonly FreeDecorService _decorService;
 
         private FreeDecorCategory _activeCategory = FreeDecorCategory.Books;
-        private readonly TextBox _searchBox;
+        private readonly DreamTextBox _searchBox;
         private string _lastQuery = string.Empty;
 
         private readonly List<FreeDecorCatalogItem> _filtered = new();
@@ -48,7 +48,6 @@ namespace ValleyDreams.UI
         // v1.3.2 (B12): precomputed labels & positions (zero MeasureString / Translation.Get in draw)
         private string _cachedTitle = string.Empty;
         private Vector2 _cachedTitlePos;
-        private string _cachedSearchPlaceholder = string.Empty;
         private string _cachedEmptyText = string.Empty;
         private Vector2 _cachedEmptyPos;
         private string _cachedPrevLabel = string.Empty;
@@ -77,12 +76,7 @@ namespace ValleyDreams.UI
                 // Fallback safely
             }
 
-            _searchBox = new TextBox(tbTex, null, Game1.smallFont, DreamUiTheme.InkPrimary)
-            {
-                limitWidth = false,
-                textLimit = 40,
-                Width = 360
-            };
+            _searchBox = new DreamTextBox(tbTex, textLimit: 40);
 
             RefreshFilter();
             RebuildLayout();
@@ -153,28 +147,36 @@ namespace ValleyDreams.UI
             int innerX = xPositionOnScreen + 28;
             int innerW = width - 56;
 
-            // 6 evenly spaced category tabs
-            _tabBounds.Clear();
+            // Category tabs, each as wide as its name asks for and in as few rows as they need
+            const int tabH = 40;
+            const int tabGap = 8;
             int tabY = yPositionOnScreen + 54;
-            int tabGap = 8;
-            int tabW = (innerW - tabGap * (Tabs.Length - 1)) / Tabs.Length;
+            var tabWidths = new int[Tabs.Length];
             for (int i = 0; i < Tabs.Length; i++)
             {
-                _tabBounds.Add((
-                    Tabs[i].Cat,
-                    new Rectangle(innerX + i * (tabW + tabGap), tabY, tabW, 40)));
+                _cachedTabLabels[i] = _helper.Translation.Get(Tabs[i].Key).ToString();
+                tabWidths[i] = DreamUiTheme.MeasureButtonWidth(Game1.smallFont, _cachedTabLabels[i], hasIcon: false, height: tabH);
             }
 
-            // Wide search box + item count badge on right
-            int searchY = tabY + 50;
-            int countW = 148;
-            _searchBox.X = innerX;
-            _searchBox.Y = searchY;
-            _searchBox.Width = Math.Max(180, innerW - countW - 10);
-            _countBadgeBounds = new Rectangle(_searchBox.X + _searchBox.Width + 10, searchY + 4, countW, 40);
+            int[] tabRows = RowLayout.Split(tabWidths, tabGap, innerW, minRows: 1, maxRows: 3) ?? new[] { 2, 4, Tabs.Length };
+            Rectangle[] tabPlaces = RowLayout.Place(tabWidths, tabRows, tabGap, innerW, tabH, tabGap);
+            _tabBounds.Clear();
+            for (int i = 0; i < Tabs.Length; i++)
+            {
+                tabPlaces[i].Offset(innerX, tabY);
+                _tabBounds.Add((Tabs[i].Cat, tabPlaces[i]));
+            }
+
+            // Wide search box, with the number of items beside it
+            int searchY = tabY + tabRows.Length * (tabH + tabGap) + 2;
+            string countSample = _helper.Translation.Get("decor.palette.count", new { count = 9999 }).ToString();
+            int countW = DreamUiTheme.MeasureButtonWidth(Game1.smallFont, countSample, hasIcon: false, height: 40);
+            _searchBox.Place(innerX, searchY, innerW - countW - 10);
+            _searchBox.Placeholder = _helper.Translation.Get("decor.palette.search").ToString();
+            _countBadgeBounds = new Rectangle(innerX + innerW - countW, searchY + 4, countW, 40);
 
             // Live info footer bar + pagination at bottom (dynamically measured to avoid clipping)
-            int footerH = 64;
+            int footerH = DreamUiTheme.LineHeight * 2 + 8;
             int footerY = yPositionOnScreen + height - footerH - 18;
             _cachedPrevLabel = _helper.Translation.Get("album.prev").ToString();
             _cachedNextLabel = _helper.Translation.Get("album.next").ToString();
@@ -193,13 +195,10 @@ namespace ValleyDreams.UI
             _cachedTitle = _helper.Translation.Get("decor.palette.title").ToString();
             Vector2 tsz = Game1.dialogueFont.MeasureString(_cachedTitle);
             _cachedTitlePos = new Vector2(xPositionOnScreen + (width - tsz.X) / 2f, yPositionOnScreen + 8);
-            _cachedSearchPlaceholder = _helper.Translation.Get("decor.palette.search").ToString();
             _cachedEmptyText = _helper.Translation.Get("decor.palette.empty").ToString();
             Vector2 esz = Game1.dialogueFont.MeasureString(_cachedEmptyText);
             _cachedEmptyPos = new Vector2(xPositionOnScreen + (width - esz.X) / 2f, yPositionOnScreen + height / 2f - 16);
             _cachedSelectedHint = _helper.Translation.Get("decor.palette.selected_hint").ToString();
-            for (int i = 0; i < Tabs.Length; i++)
-                _cachedTabLabels[i] = _helper.Translation.Get(Tabs[i].Key).ToString();
 
             RebuildCells();
         }
@@ -237,12 +236,12 @@ namespace ValleyDreams.UI
 
             _cachedCountText = _helper.Translation.Get("decor.palette.count", new { count = _filtered.Count }).ToString();
             Vector2 csz = Game1.smallFont.MeasureString(_cachedCountText);
-            _cachedCountPos = new Vector2(_countBadgeBounds.X + (_countBadgeBounds.Width - csz.X) / 2f, _countBadgeBounds.Y + (_countBadgeBounds.Height - csz.Y) / 2f);
+            _cachedCountPos = new Vector2(_countBadgeBounds.X + (_countBadgeBounds.Width - csz.X) / 2f, _countBadgeBounds.Y + (_countBadgeBounds.Height - csz.Y) / 2f + DreamUiTheme.TextDrop);
 
             _cachedPageText = $"{_currentPage + 1} / {TotalPages}";
             Vector2 psz = Game1.smallFont.MeasureString(_cachedPageText);
             int midX = (_prevPageBounds.Right + _nextPageBounds.Left) / 2;
-            _cachedPagePos = new Vector2(midX - psz.X / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f);
+            _cachedPagePos = new Vector2(midX - psz.X / 2f, _prevPageBounds.Y + (_prevPageBounds.Height - psz.Y) / 2f + DreamUiTheme.TextDrop);
         }
 
         public override void update(GameTime time)
@@ -303,8 +302,7 @@ namespace ValleyDreams.UI
         {
             base.receiveLeftClick(x, y, playSound);
 
-            Rectangle searchRect = new(_searchBox.X, _searchBox.Y, _searchBox.Width, 48);
-            if (searchRect.Contains(x, y))
+            if (_searchBox.Bounds.Contains(x, y))
             {
                 _searchBox.SelectMe();
                 return;
@@ -437,13 +435,6 @@ namespace ValleyDreams.UI
             }
 
             _searchBox.Draw(b, drawShadow: false);
-            if (string.IsNullOrEmpty(_searchBox.Text) && !_searchBox.Selected)
-            {
-                DreamUiTheme.DrawEllipsisText(
-                    b, Game1.smallFont, _cachedSearchPlaceholder,
-                    new Vector2(_searchBox.X + 12, _searchBox.Y + 10),
-                    _searchBox.Width - 24, DreamUiTheme.InkSecondary, scale: 1f);
-            }
 
             // Results counter badge (crisp 1.0f)
             DreamUiTheme.DrawPanelBox(b, _countBadgeBounds, DreamUiTheme.CardCream, DreamUiTheme.WoodBorderSoft, borderThickness: 2, withShadow: false);
@@ -508,7 +499,7 @@ namespace ValleyDreams.UI
             ParsedItemData data = ItemRegistry.GetDataOrErrorItem(qid);
             Texture2D? tex = data?.GetTexture();
 
-            var iconRect = new Rectangle(_footerInfoBounds.X + 10, _footerInfoBounds.Y + 8, 48, 48);
+            var iconRect = new Rectangle(_footerInfoBounds.X + 10, _footerInfoBounds.Y + (_footerInfoBounds.Height - 48) / 2, 48, 48);
             DreamUiTheme.DrawPanelBox(b, iconRect, DreamUiTheme.ParchmentSecondary, DreamUiTheme.WoodBorderSoft, borderThickness: 1, withShadow: false);
             if (data != null && !data.IsErrorItem && tex != null && !tex.IsDisposed)
                 b.Draw(tex, new Rectangle(iconRect.X + 3, iconRect.Y + 3, 42, 42), data.GetSourceRect(), Color.White);
@@ -520,8 +511,8 @@ namespace ValleyDreams.UI
                 ? GetCategoryLabel(focusItem.PrimaryCategory)
                 : $"{_cachedSelectedHint} - {GetCategoryLabel(_activeCategory)}";
 
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, name, new Vector2(textX, _footerInfoBounds.Y + 6), maxW, DreamUiTheme.InkPrimary, scale: 1f);
-            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, sub, new Vector2(textX, _footerInfoBounds.Y + 34), maxW, DreamUiTheme.InkSecondary, scale: 1f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, name, new Vector2(textX, _footerInfoBounds.Y + 4), maxW, DreamUiTheme.InkPrimary, scale: 1f);
+            DreamUiTheme.DrawEllipsisText(b, Game1.smallFont, sub, new Vector2(textX, _footerInfoBounds.Y + 4 + DreamUiTheme.LineHeight), maxW, DreamUiTheme.InkSecondary, scale: 1f);
         }
 
         private string GetCategoryLabel(FreeDecorCategory cat)

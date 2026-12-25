@@ -310,7 +310,7 @@ namespace ValleyDreams.Services
                 string type = qid.Substring(BuildingIdPrefix.Length);
                 bool exists = Game1.buildingData != null && Game1.buildingData.TryGetValue(type, out BuildingData? data) && data != null;
                 entry.IsMissingModItem = !exists;
-                entry.DisplayName = exists ? ParseTokenized(Game1.buildingData![type].Name, type) : type;
+                entry.DisplayName = exists ? ParseTokenized(Game1.buildingData![type].Name, type) : ReadableId(type);
                 entry.SourceModId = exists ? string.Empty : GuessSourceModId(type);
                 return;
             }
@@ -318,15 +318,16 @@ namespace ValleyDreams.Services
             if (qid.StartsWith(WildTreeIdPrefix, StringComparison.Ordinal))
             {
                 entry.IsMissingModItem = true;
-                entry.DisplayName = qid.Substring(WildTreeIdPrefix.Length);
-                entry.SourceModId = GuessSourceModId(entry.DisplayName);
+                string treeId = qid.Substring(WildTreeIdPrefix.Length);
+                entry.DisplayName = ReadableId(treeId);
+                entry.SourceModId = GuessSourceModId(treeId);
                 return;
             }
 
             bool itemExists = ItemRegistry.Exists(qid);
             entry.IsMissingModItem = !itemExists;
             ParsedItemData? parsed = itemExists ? ItemRegistry.GetData(qid) : null;
-            entry.DisplayName = parsed?.DisplayName ?? qid;
+            entry.DisplayName = parsed?.DisplayName ?? ReadableId(qid);
             entry.SourceModId = itemExists ? string.Empty : GuessSourceModId(qid);
         }
 
@@ -436,6 +437,16 @@ namespace ValleyDreams.Services
             }
 
             return null;
+        }
+
+        /// <summary>v1.4.2: "Author.ModName_Fir_Tree" of a mod that is not installed has no name to show: "Fir Tree" says more than its id.</summary>
+        private static string ReadableId(string rawId)
+        {
+            string id = StripQualifier(rawId);
+            int modEnd = id.LastIndexOf('.');
+            int nameStart = id.IndexOf('_', modEnd + 1);
+            string name = modEnd >= 0 && nameStart > 0 && nameStart < id.Length - 1 ? id[(nameStart + 1)..] : id;
+            return name.Replace('_', ' ').Replace('.', ' ').Trim();
         }
 
         /// <summary>Content Patcher convention: Author.ModName_ItemId. Falls back to installed UniqueID prefixes.</summary>

@@ -17,6 +17,7 @@ using ValleyDreams.Config;
 using ValleyDreams.Models;
 using xTile.Layers;
 using xTile.Tiles;
+using ValleyDreams.UI;
 
 namespace ValleyDreams.Services
 {
@@ -266,16 +267,6 @@ namespace ValleyDreams.Services
             PersistQuietly();
             CacheVersion++;
             return _save.Opacity;
-        }
-
-        public void SetOpacity(float opacity)
-        {
-            if (_save == null)
-                return;
-
-            _save.Opacity = Math.Clamp(opacity, 0.25f, 0.85f);
-            PersistQuietly();
-            CacheVersion++;
         }
 
         private void PersistQuietly()
@@ -1229,7 +1220,7 @@ namespace ValleyDreams.Services
         private static void ShowHud(string message, bool success)
         {
             if (Context.IsWorldReady && !string.IsNullOrWhiteSpace(message))
-                Game1.addHUDMessage(new HUDMessage(message, success ? HUDMessage.newQuest_type : HUDMessage.error_type));
+                DreamNotice.Show(message, success ? HUDMessage.newQuest_type : HUDMessage.error_type);
         }
     }
 }

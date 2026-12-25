@@ -7,9 +7,18 @@ namespace ValleyDreams.Config
     {
         public const string DefaultEndpointUrl = "https://still-surf-42c3.juxxan1.workers.dev";
 
-        public SButton ExportHotkey { get; set; } = SButton.F8;
+        /// <summary>Beside F6 (blueprint) and F7 (ornaments). F8 belongs to Valley Architect.</summary>
+        public const SButton DefaultExportHotkey = SButton.F5;
+
+        public SButton ExportHotkey { get; set; } = DefaultExportHotkey;
+
+        /// <summary>v1.4.2: whether the old F8 was already moved out of the way of Valley Architect. Nobody has to touch this.</summary>
+        public bool ExportHotkeyReviewed { get; set; } = false;
 
         public SButton FreeDecorHotkey { get; set; } = SButton.F7;
+
+        /// <summary>v2.0.0: opens the dream journal from anywhere. It is also in the album, so no key is taken by default.</summary>
+        public SButton JournalHotkey { get; set; } = SButton.None;
 
         public string FreeDecorEconomyMode { get; set; } = "Creative";
 
@@ -49,6 +58,15 @@ namespace ValleyDreams.Config
 
         /// <summary>Show the compact touch-friendly blueprint bar on the HUD.</summary>
         public bool ShowBlueprintHudBar { get; set; } = true;
+
+        public const string EntranceFirstTime = "FirstTime";
+        public const string EntranceAlways = "Always";
+        public const string EntranceShort = "Short";
+        public const string EntranceOff = "Off";
+
+        /// <summary>v2.0.0: how one falls asleep to visit a farm: the whole painting the first time each farm is visited and a
+        /// short one afterwards, always whole, always short, or straight in as before.</summary>
+        public string DreamEntrance { get; set; } = EntranceFirstTime;
     }
 
     public interface IGenericModConfigMenuApi

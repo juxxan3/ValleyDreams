@@ -61,6 +61,7 @@ namespace ValleyDreams.Services
         private int _hudViewportW = -1;
         private int _hudViewportH = -1;
         private bool _hudCompact;
+        private int _hudDecorBottom;
         private bool _hudVisible;
         private Rectangle _barRect;
         private Rectangle _progressTrack;
@@ -291,7 +292,7 @@ namespace ValleyDreams.Services
             if (_hudVersion != _service.CacheVersion ||
                 _hudViewportW != Game1.uiViewport.Width ||
                 _hudViewportH != Game1.uiViewport.Height ||
-                _hudCompact != _freeDecor.IsActive)
+                _hudCompact != _freeDecor.IsActive || (_hudCompact && _hudDecorBottom != _freeDecor.HudBarBottom))
             {
                 RebuildHudLayout();
             }
@@ -340,6 +341,7 @@ namespace ValleyDreams.Services
             _hudViewportW = Game1.uiViewport.Width;
             _hudViewportH = Game1.uiViewport.Height;
             _hudCompact = _freeDecor.IsActive;
+            _hudDecorBottom = _freeDecor.HudBarBottom;
 
             SpriteFont font = Game1.smallFont;
             BlueprintProgressSummary s = _service.Summary;
@@ -357,7 +359,7 @@ namespace ValleyDreams.Services
             _buttonTexts[2] = T("blueprint.hud.btn_materials");
             _buttonTexts[3] = T("blueprint.hud.btn_remove");
 
-            int lineH = (int)Math.Ceiling(font.MeasureString("Ag").Y);
+            int lineH = DreamUiTheme.LineHeight;
             int buttonsW = 0;
             int[] widths = new int[4];
             for (int i = 0; i < 4; i++)
@@ -368,27 +370,27 @@ namespace ValleyDreams.Services
 
             buttonsW += ButtonGap * 3;
 
-            int maxTextW = Math.Max(240, buttonsW);
-            _titleText = DreamUiTheme.TrimEllipsis(font, _titleText, maxTextW);
-            int titleW = (int)Math.Ceiling(font.MeasureString(_titleText).X);
+            const int minTrackW = 96;
             int progressW = (int)Math.Ceiling(font.MeasureString(_progressText).X);
             int layerW = (int)Math.Ceiling(font.MeasureString(_layerText).X);
-
-            int barW = Math.Max(buttonsW, Math.Max(titleW, progressW + 16 + layerW)) + BarPad * 2;
-            barW = Math.Min(barW, Math.Max(320, _hudViewportW - 320));
+            int statusW = progressW + 14 + layerW;
+            int room = Math.Max(320, _hudViewportW - 320) - BarPad * 2;
+            _titleText = DreamUiTheme.TrimEllipsis(font, _titleText, _hudCompact ? Math.Max(160, room - 14 - statusW) : room);
+            int titleW = (int)Math.Ceiling(font.MeasureString(_titleText).X);
+            int contentW = Math.Max(Math.Max(buttonsW, titleW), _hudCompact ? titleW + 14 + statusW : minTrackW + 8 + statusW);
+            int barW = Math.Min(contentW, room) + BarPad * 2;
 
             int x = 14;
             int y;
             int contentY;
             if (_hudCompact)
             {
-                // FreeDecor (F7) bar occupies the top centre: sit right below it as a slim single text line
-                y = 12 + 104 + 14;
+                // FreeDecor (F7) bar occupies the top centre: sit right below it, however many rows it has
+                y = _hudDecorBottom + 14;
                 contentY = y + BarPad;
                 _titlePos = new Vector2(x + BarPad, contentY);
-                _progressPos = new Vector2(x + BarPad + Math.Min(titleW, maxTextW) + 14, contentY);
+                _progressPos = new Vector2(x + BarPad + titleW + 14, contentY);
                 _layerPos = new Vector2(_progressPos.X + progressW + 14, contentY);
-                barW = Math.Min(Math.Max(barW, (int)(_layerPos.X - x) + layerW + BarPad), Math.Max(320, _hudViewportW - 320));
                 contentY += lineH + 8;
             }
             else
@@ -397,11 +399,11 @@ namespace ValleyDreams.Services
                 contentY = y + BarPad;
                 _titlePos = new Vector2(x + BarPad, contentY);
                 contentY += lineH + 4;
-                _progressTrack = new Rectangle(x + BarPad, contentY + 2, Math.Max(40, barW - BarPad * 2 - layerW - 16 - progressW - 12), lineH - 4);
+                _progressTrack = new Rectangle(x + BarPad, contentY + 2, Math.Max(40, barW - BarPad * 2 - statusW - 8), 24);
                 float fraction = s.TotalItems > 0 ? s.PlacedItems / (float)s.TotalItems : 0f;
                 _progressFill = new Rectangle(_progressTrack.X, _progressTrack.Y, (int)(_progressTrack.Width * Math.Clamp(fraction, 0f, 1f)), _progressTrack.Height);
                 _progressPos = new Vector2(_progressTrack.Right + 8, contentY);
-                _layerPos = new Vector2(_progressPos.X + progressW + 12, contentY);
+                _layerPos = new Vector2(_progressPos.X + progressW + 14, contentY);
                 contentY += lineH + 8;
             }
 
@@ -410,7 +412,7 @@ namespace ValleyDreams.Services
             {
                 _buttonRects[i] = new Rectangle(bx, contentY, widths[i], ButtonH);
                 Vector2 sz = font.MeasureString(_buttonTexts[i]);
-                _buttonTextPos[i] = new Vector2(bx + (widths[i] - (int)sz.X) / 2, contentY + (ButtonH - (int)sz.Y) / 2);
+                _buttonTextPos[i] = new Vector2(bx + (widths[i] - (int)sz.X) / 2, contentY + (ButtonH - (int)sz.Y) / 2 + DreamUiTheme.TextDrop);
                 bx += widths[i] + ButtonGap;
             }
 
@@ -428,7 +430,9 @@ namespace ValleyDreams.Services
             if (e.Button != SButton.MouseLeft)
                 return false;
 
-            Vector2 cursor = e.Cursor.GetScaledScreenPixels();
+            // v1.4.2: the bar is drawn in interface pixels, and outside a menu SMAPI gives the cursor in world pixels: with an
+            // interface size other than the zoom, the clicks fell beside the buttons
+            Vector2 cursor = Utility.ModifyCoordinatesForUIScale(e.Cursor.ScreenPixels);
             int cx = (int)cursor.X;
             int cy = (int)cursor.Y;
             if (!_barRect.Contains(cx, cy))

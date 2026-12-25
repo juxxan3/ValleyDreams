@@ -6,6 +6,7 @@ using System.Text.Json;
 using StardewModdingAPI;
 using StardewValley;
 using ValleyDreams.Models;
+using ValleyDreams.UI;
 
 namespace ValleyDreams.Services
 {
@@ -134,7 +135,7 @@ namespace ValleyDreams.Services
                     : _helper.Translation.Get("delete.not_found", new { code = normCode }).ToString();
 
                 if (Context.IsWorldReady)
-                    Game1.addHUDMessage(new HUDMessage(msg, HUDMessage.error_type));
+                    DreamNotice.Show(msg, HUDMessage.error_type);
 
                 return new DreamDeletionResult { Success = false, Message = msg };
             }
@@ -209,7 +210,7 @@ namespace ValleyDreams.Services
 
                 string successMsg = _helper.Translation.Get("delete.success", new { code = normCode });
                 if (Context.IsWorldReady)
-                    Game1.addHUDMessage(new HUDMessage(successMsg, HUDMessage.achievement_type));
+                    DreamNotice.Show(successMsg, HUDMessage.achievement_type);
 
                 _monitor.Log($"[ValleyDreams] Safely deleted owned farm '{normCode}' from Exports.", LogLevel.Info);
                 return new DreamDeletionResult { Success = true, Message = successMsg };
@@ -219,7 +220,7 @@ namespace ValleyDreams.Services
                 _monitor.Log($"[ValleyDreams] Failed to delete owned farm '{normCode}': {ex}", LogLevel.Error);
                 string failedMsg = _helper.Translation.Get("delete.failed", new { code = normCode });
                 if (Context.IsWorldReady)
-                    Game1.addHUDMessage(new HUDMessage(failedMsg, HUDMessage.error_type));
+                    DreamNotice.Show(failedMsg, HUDMessage.error_type);
 
                 return new DreamDeletionResult { Success = false, Message = failedMsg };
             }

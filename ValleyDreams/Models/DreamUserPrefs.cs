@@ -33,6 +33,9 @@ namespace ValleyDreams.Models
 
         public HashSet<string> VisitedIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>v2.0.0: farms whose painting the player already saw being made from beginning to end.</summary>
+        public HashSet<string> PaintedIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
         public string DefaultAuthorName { get; set; } = string.Empty;
 
         public string LastWelcomeMessage { get; set; } = string.Empty;

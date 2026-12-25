@@ -22,15 +22,18 @@ namespace ValleyDreams.UI
         private const int MenuW = 920;
         private const int MenuH = 680;
         private const int Pad = 24;
-        private const int RowH = 58;
         private const int TabH = 40;
         private const int ActionH = 44;
+        private const int Gap = 6;
         private const int TabCount = 8;
         private const int ActionCount = 5;
         private const int TabBaseId = 7100;
         private const int ArrowUpId = 7200;
         private const int ArrowDownId = 7201;
         private const int ActionBaseId = 7300;
+
+        /// <summary>Two lines, name and kind: Korean ones are taller.</summary>
+        private static int RowH => DreamUiTheme.LineHeight * 2 + 4;
 
         private sealed class RowView
         {
@@ -82,9 +85,6 @@ namespace ValleyDreams.UI
         private Color _mapColor;
         private string _emptyText = string.Empty;
         private Vector2 _emptyPos;
-        private string _toastText = string.Empty;
-        private Vector2 _toastPos;
-        private int _toastTicks;
         private Vector2 _arrowUpPos;
         private Vector2 _arrowDownPos;
 
@@ -132,12 +132,12 @@ namespace ValleyDreams.UI
                 4f)
             {
                 myID = upperRightCloseButton_ID,
-                downNeighborID = TabBaseId + TabCount - 1,
-                leftNeighborID = TabBaseId + TabCount - 1
+                downNeighborID = ClickableComponent.SNAP_AUTOMATIC,
+                leftNeighborID = ClickableComponent.SNAP_AUTOMATIC
             };
 
             BlueprintProgressSummary s = _service.Summary;
-            int lineH = (int)Math.Ceiling(font.MeasureString("Ag").Y);
+            int lineH = DreamUiTheme.LineHeight;
             int x = _panel.X + Pad;
             int y = _panel.Y + Pad;
             int innerW = menuW - Pad * 2;
@@ -160,31 +160,27 @@ namespace ValleyDreams.UI
             _mapPos = new Vector2(x, y);
             y += lineH + 10;
 
-            // Tabs (2 rows of 4 so they stay wide enough for touch)
+            // Tabs: each as wide as its name asks for, in two rows at least so that a finger does not miss them
             List<MaterialRequirementEntry> materials = s.Materials;
-            int tabW = (innerW - 3 * 6) / 4;
+            var tabWidths = new int[TabCount];
             for (int i = 0; i < TabCount; i++)
             {
-                int col = i % 4;
-                int row = i / 4;
-                var rect = new Rectangle(x + col * (tabW + 6), y + row * (TabH + 6), tabW, TabH);
-                _tabLabels[i] = DreamUiTheme.TrimEllipsis(font, T("blueprint.tab." + TabKey(i), new { count = CountForTab(materials, i) }), tabW - 12);
-                Vector2 sz = font.MeasureString(_tabLabels[i]);
-                _tabLabelPos[i] = new Vector2(rect.X + (rect.Width - (int)sz.X) / 2, rect.Y + (rect.Height - (int)sz.Y) / 2);
-                _tabs[i] = new ClickableComponent(rect, "tab" + i)
-                {
-                    myID = TabBaseId + i,
-                    leftNeighborID = col > 0 ? TabBaseId + i - 1 : -1,
-                    rightNeighborID = col < 3 ? TabBaseId + i + 1 : (row == 0 ? upperRightCloseButton_ID : -1),
-                    upNeighborID = row > 0 ? TabBaseId + i - 4 : upperRightCloseButton_ID,
-                    downNeighborID = row == 0 ? TabBaseId + i + 4 : ArrowUpId
-                };
+                _tabLabels[i] = T("blueprint.tab." + TabKey(i), new { count = CountForTab(materials, i) });
+                tabWidths[i] = DreamUiTheme.MeasureButtonWidth(font, _tabLabels[i], hasIcon: false, height: TabH, horizontalPad: 20);
             }
 
-            y += TabH * 2 + 6 + 12;
+            int[] tabRows = RowLayout.Split(tabWidths, Gap, innerW, minRows: 2, maxRows: 3) ?? new[] { 3, 6, TabCount };
+            Rectangle[] tabPlaces = RowLayout.Place(tabWidths, tabRows, Gap, innerW, TabH, Gap);
+            for (int i = 0; i < TabCount; i++)
+            {
+                tabPlaces[i].Offset(x, y);
+                _tabs[i] = Snapping(tabPlaces[i], "tab" + i, TabBaseId + i);
+                _tabLabelPos[i] = Centered(font, _tabLabels[i], tabPlaces[i]);
+            }
+
+            y += tabRows.Length * (TabH + Gap) + 6;
 
             // Actions (bottom)
-            int actionsY = _panel.Bottom - Pad - ActionH;
             _actionLabels[0] = T("blueprint.menu.btn_opacity", new { percent = (int)Math.Round(_service.Opacity * 100f) });
             _actionLabels[1] = T("blueprint.menu.btn_copy_materials");
             _actionLabels[2] = T("blueprint.menu.btn_copy_mods");
@@ -192,40 +188,26 @@ namespace ValleyDreams.UI
             _actionLabels[4] = T("blueprint.menu.btn_remove");
             _actionDisabled[2] = s.MissingModItems <= 0 && !HasMissingMods(_service.LastReport);
 
-            int actionW = (innerW - (ActionCount - 1) * 6) / ActionCount;
+            var actionWidths = new int[ActionCount];
+            for (int i = 0; i < ActionCount; i++)
+                actionWidths[i] = DreamUiTheme.MeasureButtonWidth(font, _actionLabels[i], hasIcon: false, height: ActionH, horizontalPad: 20);
+
+            int[] actionRows = RowLayout.Split(actionWidths, Gap, innerW, minRows: 1, maxRows: 2) ?? new[] { 2, ActionCount };
+            Rectangle[] actionPlaces = RowLayout.Place(actionWidths, actionRows, Gap, innerW, ActionH, Gap);
+            int actionsY = _panel.Bottom - Pad - actionRows.Length * (ActionH + Gap) + Gap;
             for (int i = 0; i < ActionCount; i++)
             {
-                var rect = new Rectangle(x + i * (actionW + 6), actionsY, actionW, ActionH);
-                _actionLabels[i] = DreamUiTheme.TrimEllipsis(font, _actionLabels[i], actionW - 10);
-                Vector2 sz = font.MeasureString(_actionLabels[i]);
-                _actionLabelPos[i] = new Vector2(rect.X + (rect.Width - (int)sz.X) / 2, rect.Y + (rect.Height - (int)sz.Y) / 2);
-                _actions[i] = new ClickableComponent(rect, "action" + i)
-                {
-                    myID = ActionBaseId + i,
-                    leftNeighborID = i > 0 ? ActionBaseId + i - 1 : -1,
-                    rightNeighborID = i < ActionCount - 1 ? ActionBaseId + i + 1 : -1,
-                    upNeighborID = ArrowDownId
-                };
+                actionPlaces[i].Offset(x, actionsY);
+                _actions[i] = Snapping(actionPlaces[i], "action" + i, ActionBaseId + i);
+                _actionLabelPos[i] = Centered(font, _actionLabels[i], actionPlaces[i]);
             }
 
             // List + scroll arrows
             int listBottom = actionsY - 12;
             _listArea = new Rectangle(x, y, innerW - 52, Math.Max(RowH, listBottom - y));
             _scrollTrack = new Rectangle(_listArea.Right + 18, _listArea.Y + 48, 12, Math.Max(10, _listArea.Height - 96));
-            _arrowUp = new ClickableComponent(new Rectangle(_listArea.Right + 6, _listArea.Y, 44, 44), "up")
-            {
-                myID = ArrowUpId,
-                upNeighborID = TabBaseId + 7,
-                downNeighborID = ArrowDownId,
-                leftNeighborID = TabBaseId + 4
-            };
-            _arrowDown = new ClickableComponent(new Rectangle(_listArea.Right + 6, _listArea.Bottom - 44, 44, 44), "down")
-            {
-                myID = ArrowDownId,
-                upNeighborID = ArrowUpId,
-                downNeighborID = ActionBaseId + ActionCount - 1,
-                leftNeighborID = ActionBaseId
-            };
+            _arrowUp = Snapping(new Rectangle(_listArea.Right + 6, _listArea.Y, 44, 44), "up", ArrowUpId);
+            _arrowDown = Snapping(new Rectangle(_listArea.Right + 6, _listArea.Bottom - 44, 44, 44), "down", ArrowDownId);
             _arrowUpPos = new Vector2(_arrowUp.bounds.X + 2, _arrowUp.bounds.Y + 2);
             _arrowDownPos = new Vector2(_arrowDown.bounds.X + 2, _arrowDown.bounds.Y + 2);
 
@@ -237,16 +219,47 @@ namespace ValleyDreams.UI
             _emptyText = T(_activeTab == 1 && s.TotalItems > 0 ? "blueprint.menu.all_done" : "blueprint.menu.empty");
             Vector2 esz = font.MeasureString(_emptyText);
             _emptyPos = new Vector2(_listArea.X + (_listArea.Width - (int)esz.X) / 2, _listArea.Y + 40);
-            _toastPos = new Vector2(x, actionsY - lineH - 4);
 
             populateClickableComponentList();
         }
 
+        /// <summary>A button that a gamepad reaches from whatever stands beside it, however many rows there are.</summary>
+        private static ClickableComponent Snapping(Rectangle bounds, string name, int id) => new(bounds, name)
+        {
+            myID = id,
+            leftNeighborID = ClickableComponent.SNAP_AUTOMATIC,
+            rightNeighborID = ClickableComponent.SNAP_AUTOMATIC,
+            upNeighborID = ClickableComponent.SNAP_AUTOMATIC,
+            downNeighborID = ClickableComponent.SNAP_AUTOMATIC
+        };
+
+        private static Vector2 Centered(SpriteFont font, string text, Rectangle rect)
+        {
+            Vector2 size = font.MeasureString(text);
+            return new Vector2(rect.X + (rect.Width - (int)size.X) / 2, rect.Y + (rect.Height - (int)size.Y) / 2 + DreamUiTheme.TextDrop);
+        }
+
         private void BuildRows(List<MaterialRequirementEntry> materials)
         {
+            const int nameX = 56;
             _rows.Clear();
             SpriteFont font = Game1.smallFont;
-            int nameMaxW = _listArea.Width - 56 - 300;
+
+            // Both amounts keep their column from the first row to the last, and the names take all the rest
+            int placedW = 0;
+            int bagW = 0;
+            foreach (MaterialRequirementEntry m in materials)
+            {
+                if (!MatchesTab(m, _activeTab))
+                    continue;
+
+                placedW = Math.Max(placedW, (int)Math.Ceiling(font.MeasureString(PlacedText(m)).X));
+                bagW = Math.Max(bagW, (int)Math.Ceiling(font.MeasureString(BagText(m)).X));
+            }
+
+            int bagRight = _listArea.Width - 14;
+            int placedRight = bagRight - bagW - 24;
+            int nameMaxW = placedRight - placedW - 16 - nameX;
 
             foreach (MaterialRequirementEntry m in materials)
             {
@@ -259,10 +272,10 @@ namespace ValleyDreams.UI
                 row.Name = DreamUiTheme.TrimEllipsis(font, string.IsNullOrWhiteSpace(m.DisplayName) ? m.QualifiedItemId : m.DisplayName, nameMaxW);
                 string category = T("copy.category." + m.Category);
                 row.Detail = m.IsMissingModItem
-                    ? DreamUiTheme.TrimEllipsis(font, T("blueprint.row.missing_mod", new { mod = string.IsNullOrWhiteSpace(m.SourceModId) ? "?" : m.SourceModId }), nameMaxW)
+                    ? MissingModText(font, m.SourceModId, bagRight - nameX)
                     : DreamUiTheme.TrimEllipsis(font, category, nameMaxW);
-                row.Placed = T("blueprint.row.placed", new { placed = m.PlacedCount, total = m.RequiredCount });
-                row.Bag = T("blueprint.row.bag", new { count = m.InInventoryCount });
+                row.Placed = PlacedText(m);
+                row.Bag = BagText(m);
 
                 bool complete = m.PlacedCount >= m.RequiredCount;
                 bool enoughInBag = !complete && m.InInventoryCount >= m.PendingCount && m.PendingCount > 0;
@@ -282,12 +295,26 @@ namespace ValleyDreams.UI
                     row.AccentColor = DreamUiTheme.WoodBorderSoft;
                 }
 
-                row.NameOffsetX = 56;
-                row.BagOffsetX = _listArea.Width - 14 - (int)Math.Ceiling(font.MeasureString(row.Bag).X);
-                row.PlacedOffsetX = row.BagOffsetX - 24 - (int)Math.Ceiling(font.MeasureString(row.Placed).X);
+                row.NameOffsetX = nameX;
+                row.BagOffsetX = bagRight - (int)Math.Ceiling(font.MeasureString(row.Bag).X);
+                row.PlacedOffsetX = placedRight - (int)Math.Ceiling(font.MeasureString(row.Placed).X);
                 _rows.Add(row);
             }
         }
+
+        private string MissingModText(SpriteFont font, string? modId, int maxW)
+        {
+            string id = string.IsNullOrWhiteSpace(modId) ? "?" : modId;
+            string text = T("blueprint.row.missing_mod", new { mod = id });
+            int authorEnd = id.IndexOf('.');
+            if (authorEnd > 0 && font.MeasureString(text).X > maxW)
+                text = T("blueprint.row.missing_mod", new { mod = id[(authorEnd + 1)..] }); // "Author.ModName": the name says more
+            return DreamUiTheme.TrimEllipsis(font, text, maxW);
+        }
+
+        private string PlacedText(MaterialRequirementEntry m) => T("blueprint.row.placed", new { placed = m.PlacedCount, total = m.RequiredCount });
+
+        private string BagText(MaterialRequirementEntry m) => T("blueprint.row.bag", new { count = m.InInventoryCount });
 
         private void ResolveIcon(MaterialRequirementEntry m, RowView row)
         {
@@ -571,8 +598,7 @@ namespace ValleyDreams.UI
             {
                 if (!string.IsNullOrWhiteSpace(text))
                 {
-                    DesktopClipboard.SetText(text);
-                    ok = true;
+                    ok = DeviceClipboard.SetText(text);
                 }
             }
             catch (Exception ex)
@@ -583,8 +609,7 @@ namespace ValleyDreams.UI
             if (!ok)
                 _monitor.Log(text, LogLevel.Info);
 
-            _toastText = T(ok ? successKey : "blueprint.menu.copy_failed");
-            _toastTicks = 180;
+            DreamNotice.Show(T(ok ? successKey : "blueprint.menu.copy_failed"), ok ? HUDMessage.newQuest_type : HUDMessage.error_type);
         }
 
         public override void update(GameTime time)
@@ -605,9 +630,6 @@ namespace ValleyDreams.UI
             // Smooth scroll easing
             float diff = _scrollTarget - _scroll;
             _scroll = Math.Abs(diff) < 0.5f ? _scrollTarget : _scroll + diff * 0.25f;
-
-            if (_toastTicks > 0)
-                _toastTicks--;
         }
 
         public override void gameWindowSizeChanged(Rectangle oldBounds, Rectangle newBounds)
@@ -703,9 +725,6 @@ namespace ValleyDreams.UI
                 b.DrawString(font, _actionLabels[i], _actionLabelPos[i], _actionDisabled[i] ? DreamUiTheme.InkSecondary : Color.White, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
             }
 
-            if (_toastTicks > 0)
-                b.DrawString(font, _toastText, _toastPos, DreamUiTheme.GreenAction, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
-
             base.draw(b);
             drawMouse(b);
         }
@@ -740,13 +759,13 @@ namespace ValleyDreams.UI
             }
 
             _v.X = _listArea.X + row.NameOffsetX;
-            _v.Y = rowY + 6;
+            _v.Y = rowY + 1;
             b.DrawString(font, row.Name, _v, DreamUiTheme.InkPrimary, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
-            _v.Y = rowY + RowH / 2 + 1;
+            _v.Y = rowY + 1 + DreamUiTheme.LineHeight;
             b.DrawString(font, row.Detail, _v, row.IconMissing ? DreamUiTheme.AmberGold : DreamUiTheme.InkSecondary, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
 
             _v.X = _listArea.X + row.PlacedOffsetX;
-            _v.Y = rowY + (RowH - 28) / 2;
+            _v.Y = row.IconMissing ? rowY + 1 : rowY + (RowH - DreamUiTheme.LineHeight) / 2; // the name of a missing mod needs the whole second line
             b.DrawString(font, row.Placed, _v, row.StatusColor, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);
             _v.X = _listArea.X + row.BagOffsetX;
             b.DrawString(font, row.Bag, _v, row.StatusColor, 0f, Vector2.Zero, 1f, SpriteEffects.None, 1f);

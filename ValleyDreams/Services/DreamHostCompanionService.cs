@@ -41,8 +41,8 @@ namespace ValleyDreams.Services
         private readonly Queue<Vector2> _breadcrumbs = new();
 
         private Farmer? _hostPuppet;
-        private DreamHostAppearance? _appearance;
         private string _hostDisplayName = string.Empty;
+        private string _greeting = string.Empty;
         private readonly List<string> _resolvedLines = new();
 
         private Vector2 _exactPosition;
@@ -99,7 +99,6 @@ namespace ValleyDreams.Services
             Clear();
 
             DreamHostAppearance app = snapshot.HostAppearance ?? BuildFallbackAppearance(snapshot);
-            _appearance = app;
             _hostDisplayName = !string.IsNullOrWhiteSpace(app.DisplayName)
                 ? app.DisplayName
                 : (!string.IsNullOrWhiteSpace(snapshot.AuthorName) ? snapshot.AuthorName : "Farmer");
@@ -134,13 +133,21 @@ namespace ValleyDreams.Services
             IsFollowing = app.StartFollowingByDefault;
             _nextLineIndex = 0;
 
-            string greeting = !string.IsNullOrWhiteSpace(app.FollowGreetingLine)
+            _greeting = !string.IsNullOrWhiteSpace(app.FollowGreetingLine)
                 ? app.FollowGreetingLine.Trim()
                 : (!string.IsNullOrWhiteSpace(snapshot.WelcomeMessage)
                     ? snapshot.WelcomeMessage.Trim()
                     : _resolvedLines[0]);
+            ScheduleNextAmbientChat();
+        }
 
-            ShowSpeechBubble(greeting);
+        /// <summary>v2.0.0: the owner of the farm says hello. The visitor may take some seconds to open their eyes.</summary>
+        public void Greet()
+        {
+            if (_hostPuppet == null)
+                return;
+
+            ShowSpeechBubble(_greeting);
             ScheduleNextAmbientChat();
         }
 
@@ -185,27 +192,29 @@ namespace ValleyDreams.Services
                     PlaceBehindPlayer(Game1.currentLocation);
 
                 string msg = _helper.Translation.Get("host.status.following", new { name = _hostDisplayName });
-                Game1.addHUDMessage(new HUDMessage(msg, HUDMessage.newQuest_type));
+                DreamNotice.Show(msg, HUDMessage.newQuest_type);
                 ShowSpeechBubble(PickNextNiceLine());
             }
             else
             {
                 _isWalking = false;
                 string msg = _helper.Translation.Get("host.status.waiting", new { name = _hostDisplayName });
-                Game1.addHUDMessage(new HUDMessage(msg, HUDMessage.newQuest_type));
+                DreamNotice.Show(msg, HUDMessage.newQuest_type);
             }
         }
 
-        public bool TryInteractAt(Vector2 playerTile, Vector2 cursorTile)
+        /// <param name="cursor">Where the cursor is on the map, to answer only when it is on the guide; null to answer for being close.</param>
+        public bool TryInteractAt(Vector2 playerTile, Vector2? cursor)
         {
             if (_hostPuppet == null || Game1.currentLocation == null || _hostPuppet.currentLocation != Game1.currentLocation)
                 return false;
 
-            Vector2 hostTile = HostTile;
-            float distToPlayer = Vector2.Distance(playerTile, hostTile);
-            bool cursorNearHost = Vector2.Distance(cursorTile, hostTile) <= 1.8f;
-
-            if (distToPlayer > 2.4f && !(cursorNearHost && distToPlayer <= 3.2f))
+            float distToPlayer = Vector2.Distance(playerTile, HostTile);
+            Rectangle body = new((int)_hostPuppet.Position.X, (int)_hostPuppet.Position.Y - 64, 64, 128);
+            bool answers = cursor.HasValue
+                ? distToPlayer <= 3.2f && body.Contains(cursor.Value)
+                : distToPlayer <= 2.4f;
+            if (!answers)
                 return false;
 
             if (Game1.soundBank != null && Game1.soundBank.Exists("bigSelect"))
@@ -400,14 +409,10 @@ namespace ValleyDreams.Services
                 _hostPuppet.currentLocation != Game1.currentLocation)
                 return;
 
-            Vector2 localHead = Game1.GlobalToLocal(
-                Game1.viewport,
-                new Vector2(MathF.Round(_hostPuppet.Position.X) + 32f, MathF.Round(_hostPuppet.Position.Y) - 106f));
-
-            if (!string.IsNullOrWhiteSpace(_activeBubbleText) && ModEntry.CurrentTick <= _bubbleExpireTick)
+            Vector2 localHead = HeadOnScreen(_hostPuppet);
+            if (SpeechBubble is { IsEmpty: false } bubble)
             {
-                float alpha = ComputeBubbleAlpha();
-                DrawSpeechBubble(b, localHead, _activeBubbleText!, alpha);
+                DrawSpeechBubble(b, localHead, bubble, ComputeBubbleAlpha());
             }
             else if (Game1.player != null && Vector2.Distance(Game1.player.Tile, HostTile) <= 4.0f)
             {
@@ -418,7 +423,6 @@ namespace ValleyDreams.Services
         public void Clear()
         {
             _hostPuppet = null;
-            _appearance = null;
             _hostDisplayName = string.Empty;
             _resolvedLines.Clear();
             _breadcrumbs.Clear();
@@ -679,7 +683,10 @@ namespace ValleyDreams.Services
 
             _activeBubbleText = text.Trim();
             _bubbleStartTick = ModEntry.CurrentTick;
-            _bubbleExpireTick = ModEntry.CurrentTick + BubbleDurationTicks;
+
+            // A long welcome needs more time than a greeting. By width, not by letters: right for every language
+            float readingTicks = DreamLettering.For(Game1.smallFont, _activeBubbleText).MeasureString(_activeBubbleText).X * 0.33f;
+            _bubbleExpireTick = ModEntry.CurrentTick + (ulong)Math.Max(BubbleDurationTicks, readingTicks);
         }
 
         private float ComputeBubbleAlpha()
@@ -723,35 +730,74 @@ namespace ValleyDreams.Services
             };
         }
 
-        private void DrawSpeechBubble(SpriteBatch b, Vector2 centerTop, string rawText, float alpha)
+        private static Vector2 HeadOnScreen(Character host)
+        {
+            return Game1.GlobalToLocal(Game1.viewport, new Vector2(MathF.Round(host.Position.X) + 32f, MathF.Round(host.Position.Y) - 106f));
+        }
+
+        /// <summary>v1.4.2: the bar of the visit, in interface pixels: the words of the guide keep clear of it.</summary>
+        public Rectangle HudBar { get; set; }
+
+        /// <summary>v1.4.2: where the words of the guide are on the screen; empty while the guide is silent.</summary>
+        public Rectangle SpeechBubble
+        {
+            get
+            {
+                if (_hostPuppet == null || string.IsNullOrWhiteSpace(_activeBubbleText) || ModEntry.CurrentTick > _bubbleExpireTick)
+                    return Rectangle.Empty;
+
+                LayOutBubble(_activeBubbleText);
+                Vector2 head = HeadOnScreen(_hostPuppet);
+                var bubble = new Rectangle((int)Math.Round(head.X - _cachedBubbleW / 2f), (int)Math.Round(head.Y - _cachedBubbleH - 12), _cachedBubbleW, _cachedBubbleH);
+
+                // The clock and the bar are drawn over the world: at the edge of the map where the bus stops they hid the welcome
+                float scale = Game1.options.uiScale / Game1.options.zoomLevel;
+                int clockLeft = Game1.viewport.Width - (int)(ClockWidth * scale);
+                if (bubble.Right > clockLeft && bubble.Y < (int)(ClockHeight * scale))
+                    bubble.X = clockLeft - bubble.Width - 8;
+
+                var bar = new Rectangle((int)(HudBar.X * scale), (int)(HudBar.Y * scale), (int)(HudBar.Width * scale), (int)(HudBar.Height * scale));
+                if (bubble.Intersects(bar))
+                    bubble.Y = bar.Bottom + 10;
+
+                bubble.X = Math.Max(8, bubble.X);
+                return bubble;
+            }
+        }
+
+        private const int ClockWidth = 300, ClockHeight = 250;
+
+        private void LayOutBubble(string text)
+        {
+            if (string.Equals(_cachedBubbleText, text, StringComparison.Ordinal))
+                return;
+
+            const int maxTextW = 380;
+            const int maxLines = 8;
+            _cachedBubbleText = text;
+            _cachedBubbleLines = DreamUiTheme.WrapLines(Game1.smallFont, text, maxTextW);
+            _cachedBubbleLineCount = Math.Min(_cachedBubbleLines.Length, maxLines);
+
+            float maxLineW = 0f;
+            for (int i = 0; i < _cachedBubbleLineCount; i++)
+                maxLineW = Math.Max(maxLineW, DreamLettering.For(Game1.smallFont, _cachedBubbleLines[i]).MeasureString(_cachedBubbleLines[i]).X);
+
+            _cachedBubbleLineSpacing = DreamUiTheme.LineHeight;
+            _cachedBubbleW = Math.Max((int)Math.Ceiling(maxLineW) + BubblePadX * 2, 124);
+            _cachedBubbleH = _cachedBubbleLineCount * _cachedBubbleLineSpacing + BubblePadY * 2;
+        }
+
+        private const int BubblePadX = 14, BubblePadY = 10;
+
+        private void DrawSpeechBubble(SpriteBatch b, Vector2 centerTop, Rectangle bubble, float alpha)
         {
             if (alpha <= 0.02f)
                 return;
 
-            const int maxTextW = 300;
-            const int padX = 14;
-            const int padY = 10;
-
-            if (!string.Equals(_cachedBubbleText, rawText, StringComparison.Ordinal))
-            {
-                _cachedBubbleText = rawText;
-                string wrapped = Game1.parseText(rawText, Game1.smallFont, maxTextW);
-                _cachedBubbleLines = wrapped.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
-                _cachedBubbleLineCount = Math.Min(_cachedBubbleLines.Length, 4);
-
-                float maxLineW = 0f;
-                for (int i = 0; i < _cachedBubbleLineCount; i++)
-                    maxLineW = Math.Max(maxLineW, Game1.smallFont.MeasureString(_cachedBubbleLines[i]).X);
-
-                _cachedBubbleLineSpacing = Game1.smallFont.LineSpacing;
-                _cachedBubbleW = Math.Clamp((int)Math.Ceiling(maxLineW) + padX * 2, 124, maxTextW + padX * 2);
-                _cachedBubbleH = _cachedBubbleLineCount * _cachedBubbleLineSpacing + padY * 2;
-            }
-
-            int w = _cachedBubbleW;
-            int h = _cachedBubbleH;
-            int x = (int)Math.Round(centerTop.X - w / 2f);
-            int y = (int)Math.Round(centerTop.Y - h - 12);
+            int x = bubble.X;
+            int y = bubble.Y;
+            int w = bubble.Width;
+            int h = bubble.Height;
 
             // Soft drop shadow
             b.Draw(Game1.staminaRect, new Rectangle(x + 2, y + 3, w, h), Color.Black * (0.18f * alpha));
@@ -760,7 +806,7 @@ namespace ValleyDreams.Services
             b.Draw(Game1.staminaRect, new Rectangle(x, y, w, h), DreamUiTheme.CardCream * (0.98f * alpha));
 
             // Stepped pixel-art triangular tail pointing toward host avatar
-            int tx = (int)Math.Round(centerTop.X);
+            int tx = Math.Clamp((int)Math.Round(centerTop.X), x + 14, x + w - 14);
             int ty = y + h;
             b.Draw(Game1.staminaRect, new Rectangle(tx - 7, ty, 14, 3), DreamUiTheme.WoodBorder * (0.94f * alpha));
             b.Draw(Game1.staminaRect, new Rectangle(tx - 5, ty, 10, 3), DreamUiTheme.CardCream * (0.98f * alpha));
@@ -776,7 +822,7 @@ namespace ValleyDreams.Services
                     b,
                     Game1.smallFont,
                     _cachedBubbleLines[i],
-                    new Vector2(x + padX, y + padY + i * _cachedBubbleLineSpacing),
+                    new Vector2(x + BubblePadX, y + BubblePadY + i * _cachedBubbleLineSpacing),
                     textColor);
             }
         }
@@ -789,7 +835,7 @@ namespace ValleyDreams.Services
             if (!string.Equals(_cachedNameTagText, name, StringComparison.Ordinal))
             {
                 _cachedNameTagText = name;
-                _cachedNameTagSize = Game1.smallFont.MeasureString(name);
+                _cachedNameTagSize = DreamLettering.For(Game1.smallFont, name).MeasureString(name);
             }
 
             Vector2 sz = _cachedNameTagSize;

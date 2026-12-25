@@ -216,6 +216,63 @@ namespace ValleyDreams.Models
         public int TileY { get; set; }
     }
 
+    /// <summary>v1.4.2: a weed, stone or twig of the farm.</summary>
+    public sealed class ClearedNatureRecord
+    {
+        public string QualifiedItemId { get; set; } = string.Empty;
+
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public bool Flipped { get; set; }
+
+        public int Stack { get; set; } = 1;
+
+        /// <summary>How much a stone can still take: an ore vein needs several blows of the pickaxe.</summary>
+        public int Toughness { get; set; }
+    }
+
+    /// <summary>v1.4.2: what one chest, machine, piece of furniture or mannequin held, and what the player had set on it, before the copy removed it.</summary>
+    public sealed class ContainerContentsRecord
+    {
+        public string LocationKey { get; set; } = "Farm";
+
+        /// <summary>Object or Furniture.</summary>
+        public string Kind { get; set; } = "Object";
+
+        public int TileX { get; set; }
+
+        public int TileY { get; set; }
+
+        public string QualifiedItemId { get; set; } = string.Empty;
+
+        /// <summary>A machine whose product was finished and waiting to be picked up.</summary>
+        public bool Ready { get; set; }
+
+        public string? LastInputItemId { get; set; }
+
+        public string? LastOutputRuleId { get; set; }
+
+        /// <summary>What was written on a text sign.</summary>
+        public string? Text { get; set; }
+
+        /// <summary>Notes other mods keep on it, such as the name given to a chest.</summary>
+        public Dictionary<string, string>? ModData { get; set; }
+
+        public List<StoredItemRecord> Items { get; set; } = new();
+    }
+
+    /// <summary>A note about an item, never the item itself: that one waits in a Moving Chest.</summary>
+    public sealed class StoredItemRecord
+    {
+        public string Slot { get; set; } = "items";
+
+        public string Key { get; set; } = string.Empty;
+
+        public int Stack { get; set; } = 1;
+    }
+
     public sealed class MovingChestRegistryFile
     {
         public string SchemaVersion { get; set; } = "1.0";
@@ -261,5 +318,11 @@ namespace ValleyDreams.Models
         public List<ReturnedItemRecord> ReturnedPlacedItems { get; set; } = new();
 
         public List<MovingChestRecord> MovingChests { get; set; } = new();
+
+        /// <summary>v1.4.2: what every emptied container held, so the undo can put it back.</summary>
+        public List<ContainerContentsRecord> Contents { get; set; } = new();
+
+        /// <summary>v1.4.2: weeds, stones and twigs the copy cleared away.</summary>
+        public List<ClearedNatureRecord> ClearedNature { get; set; } = new();
     }
 }
